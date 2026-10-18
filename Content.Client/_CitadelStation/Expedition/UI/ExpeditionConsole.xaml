@@ -1,0 +1,49 @@
+<controls:FancyWindow
+    xmlns="https://spacestation14.io"
+    xmlns:controls="clr-namespace:Content.Client.UserInterface.Controls"
+    Title="{Loc 'expedition-goals-window-title'}"
+    MinSize="480 360"
+    SetSize="560 420">
+
+    <BoxContainer Orientation="Vertical" SeparationOverride="6" Margin="8">
+
+        <!-- Header / Summary -->
+        <Label
+            Access="Public"
+            Name="HeaderLabel"
+            Text="{Loc 'expedition-goals-header'}"
+            StyleClasses="LabelKeyText"
+            HorizontalAlignment="Center"
+            Margin="0 0 0 6" />
+
+        <PanelContainer StyleClasses="LowDivider" Margin="0 0 0 6" />
+
+        <!-- Scrollable goal list -->
+        <ScrollContainer
+            Access="Public"
+            Name="GoalScroll"
+            VerticalExpand="True"
+            HorizontalExpand="True"
+            HScrollEnabled="False">
+
+            <BoxContainer
+                Access="Public"
+                Name="GoalListContainer"
+                Orientation="Vertical"
+                SeparationOverride="8"
+                Margin="4 0 4 4" />
+        </ScrollContainer>
+
+        <!-- Optional empty-state message (visible when no goals) -->
+        <Label
+            Access="Public"
+            Name="NoGoalsLabel"
+            Text="{Loc 'expedition-goals-empty'}"
+            StyleClasses="LabelSubtext"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Visible="False"
+            Margin="0 12" />
+
+    </BoxContainer>
+</controls:FancyWindow>

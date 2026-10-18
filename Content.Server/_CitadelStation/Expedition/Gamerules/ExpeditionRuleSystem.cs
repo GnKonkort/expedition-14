@@ -4,8 +4,10 @@ using Content.Server.GameTicking.Rules;
 using Content.Shared._NF.Bank.Components;
 using Content.Shared._NF.Bank.Events;
 using Content.Shared.GameTicking.Components;
+using Content.Shared.Storage;
 using Robust.Shared.Timing;
 
+namespace Content.Server._CitadelStation.Expedition.Gamerules;
 public sealed partial class ExpeditionRuleSystem : GameRuleSystem<ExpeditionRuleComponent> {
 
     [Dependency] private readonly BankSystem _bankSystem = default!;
@@ -16,21 +18,25 @@ public sealed partial class ExpeditionRuleSystem : GameRuleSystem<ExpeditionRule
         _sawmill = Logger.GetSawmill("expedition");
     }
 
-    public override void Update(float frameTime) {
-        var query = QueryActiveRules();
-
-        while (query.MoveNext(out var uid, out _, out var expedition, out _))
-        {
-            if (_timing.CurTime < expedition.lastCheckTime + expedition.completionCheckCooldown)
-                continue;
-
-            _bankSystem.TryGetBalance(SectorBankAccount.Frontier, out var balance);
-        }
-    }
-
+    // Adding objectives
     protected override void Started(EntityUid uid,
         ExpeditionRuleComponent component,
         GameRuleComponent gameRule,
-        GameRuleStartedEvent args) {
+        GameRuleStartedEvent args)
+    {
+        base.Started(uid, component, gameRule, args);
+
+        AssignTasks(component);
     }
+
+    private void AssignTasks(ExpeditionRuleComponent comp)
+    {
+        var picked = EntitySpawnCollection.GetSpawns(comp.RulesToSpawn, RobustRandom);
+
+        foreach (var rule in picked)
+        {
+            GameTicker.AddGameRule(rule);
+        }
+    }
+
 }

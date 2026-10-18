@@ -1,0 +1,57 @@
+<PanelContainer
+    xmlns="https://spacestation14.io"
+    StyleClasses="AngleRect"
+    MinHeight="96"
+    Margin="0 0 0 4">
+
+    <BoxContainer Orientation="Horizontal" SeparationOverride="10" Margin="8">
+
+        <!-- Sprite / Icon -->
+        <PanelContainer
+            VerticalExpand="True"
+            HorizontalExpand="False"
+            MinSize="64 64"
+            StyleClasses="LowDivider">
+            <TextureRect
+                Name="GoalSprite"
+                TextureScale="2 2"
+                Stretch="KeepAspectCentered"
+                VerticalAlignment="Center"
+                HorizontalAlignment="Center" />
+        </PanelContainer>
+
+        <!-- Text block -->
+        <BoxContainer
+            Orientation="Vertical"
+            HorizontalExpand="True"
+            VerticalExpand="True"
+            SeparationOverride="2">
+
+            <Label
+                Name="GoalLabel"
+                StyleClasses="LabelKeyText"
+                ClipText="True"
+                HorizontalExpand="True" />
+
+            <Label
+                Name="GoalDescription"
+                StyleClasses="LabelSubtext"
+                ClipText="True"
+                HorizontalExpand="True"
+                VerticalExpand="True"/>
+
+            <!-- Submit button aligned to the right -->
+            <BoxContainer
+                Orientation="Horizontal"
+                HorizontalAlignment="Right"
+                Margin="0 4 0 0">
+                <Button
+                    Name="SubmitButton"
+                    Text="{Loc 'expedition-goal-submit'}"
+                    StyleClasses="OpenRight"
+                    MinWidth="100" />
+            </BoxContainer>
+        </BoxContainer>
+
+    </BoxContainer>
+</PanelContainer>
