@@ -10,6 +10,7 @@ public sealed partial class ExpeditionConsole : FancyWindow
     private readonly BoxContainer _goalListContainer;
     private readonly ScrollContainer _goalScroll;
     private readonly Label _noGoalsLabel;
+    private readonly Label _expeditionHeader;
     public ExpeditionConsole()
     {
         RobustXamlLoader.Load(this);
@@ -17,29 +18,25 @@ public sealed partial class ExpeditionConsole : FancyWindow
         _goalListContainer = FindControl<BoxContainer>("GoalListContainer");
         _goalScroll        = FindControl<ScrollContainer>("GoalScroll");
         _noGoalsLabel      = FindControl<Label>("NoGoalsLabel");
+        _expeditionHeader  = FindControl<Label>("HeaderLabel");
 
-        SetGoals();
+        SetGoals(Loc.GetString("expedition-name-missing"),null);
     }
-    public void SetGoals()
+    public void SetGoals(string expeditionName, List<ExpeditionGoalCompletion>? goals)
     {
         _goalListContainer.DisposeAllChildren();
         var any = false;
+        if (goals is not null) {
+            foreach (var goal in goals)
+            {
+                any = true;
+                _goalListContainer.AddChild(new ExpeditionConsoleGoalEntry(goal.Goal, goal.Description));
+            }
+        }
 
-        /*foreach (var goal in goals)
-        {
-            var entry = new ExpeditionGoalEntry();
-            entry.SetData(goal);
-            entry.OnSubmitPressed += () => SubmitGoal(goal);
-            GoalListContainer.AddChild(entry);
-            any = true;
-        }*/
+        _expeditionHeader.Text = expeditionName;
 
         _noGoalsLabel.Visible = !any;
         _goalScroll.Visible = any;
     }
-
-    /*private void SubmitGoal(ExpeditionGoalData goal)
-    {
-        // Send BUI message / network event here.
-    }*/
 }

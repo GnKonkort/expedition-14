@@ -13,11 +13,14 @@ using System.Linq;
 using Content.Shared.Containers.ItemSlots;
 using Content.Shared._CitadelStation.Expedition.Systems;
 using Content.Server._CitadelStation.Expedition.Goals.Components;
+using Content.Shared._CitadelStation.Expedition.Components;
+using Content.Shared._CitadelStation.Expedition.ExpeditionConsole.UI;
+using Robust.Server.GameObjects;
 
 namespace Content.Server._CitadelStation.Expedition.Systems;
 
 public sealed class ExpeditionSystem : SharedExpeditionSystem {
-    [Dependency] private readonly SharedUserInterfaceSystem _uiSystem = default!;
+    [Dependency] private readonly UserInterfaceSystem  _uiSystem = default!;
     [Dependency] private readonly PopupSystem _popup = default!;
     [Dependency] private readonly SharedContainerSystem _containerSystem = default!;
     [Dependency] private readonly GameTicker _gameTick = default!;
@@ -55,7 +58,29 @@ public sealed class ExpeditionSystem : SharedExpeditionSystem {
 
     private void OnConsoleInterfaceOpened(Entity<ExpeditionConsoleComponent> ent, ref BoundUIOpenedEvent args)
     {
-        var query = EntityQueryEnumerator<ExpeditionRuleComponent, ActiveGameRuleComponent>();
-        var completionPrc = 0.0f;
+        var query = EntityQueryEnumerator<ActiveGameRuleComponent, ExpeditionGoalMetadataComponent>();
+
+        var goals = new List<ExpeditionGoalCompletion>();
+
+        while (query.MoveNext(out var uid, out var gameRuleComponent, out var expeditionGoalMetadataComponent))
+        {
+            goals.Add(new ExpeditionGoalCompletion(expeditionGoalMetadataComponent.GoalName,
+                                                   expeditionGoalMetadataComponent.GoalDescription,
+                                                   expeditionGoalMetadataComponent.completion));
+            _saw.Debug($"Added new goal to the UI client state: {expeditionGoalMetadataComponent.GoalName}, {expeditionGoalMetadataComponent.GoalDescription}, {expeditionGoalMetadataComponent.completion}");
+        }
+
+        var gamerule = EntityQueryEnumerator<ActiveGameRuleComponent, ExpeditionRuleComponent, MetaDataComponent>();
+
+        string expeditionName = Loc.GetString("expedition-name-missing");
+
+        while (gamerule.MoveNext(out var uid, out var exp, out var metadata))
+        {
+            expeditionName = metadata.EntityName;
+        }
+
+        var state = new ExpeditionConsoleBoundUserInterfaceState(expeditionName, goals);
+        _saw.Debug($"Sending state: {state.Goals}");
+        _uiSystem.SetUiState(args.Entity, ExpeditionConsoleUIKey.Key, state);
     }
 }

@@ -8,6 +8,9 @@
     rulesToSpawn:
       - id: AccumulateMoney
       - id: EnsureBlueSpace
+  - type: RandomMetadata
+    nameSegments:
+    - NamesBorg
 
 - type: entity
   id: AccumulateMoney
@@ -16,6 +19,10 @@
   - type: GameRule
     minPlayers: 0
   - type: AccumulateMoneyGoal
+  - type: ExpeditionGoalMetadata
+    goalName: "Обеспечьте финансы"
+    goalDescription: "Заработайте деняк"
+
 
 - type: entity
   id: EnsureBlueSpace
@@ -24,3 +31,6 @@
   - type: GameRule
     minPlayers: 0
   - type: EnsureBlueSpaceComms
+  - type: ExpeditionGoalMetadata
+    goalName: "Обеспечьте хуйню"
+    goalDescription: "Постройте реле"

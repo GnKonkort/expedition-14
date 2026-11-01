@@ -24,5 +24,12 @@ public sealed partial class ExpeditionConsoleBoundUserinterface(EntityUid owner,
         if (message is not ExpeditionConsoleBoundUserInterfaceState expeditionMessage)
             return;
 
+        var expeditionName = Loc.GetString("expedition-name-missing");
+
+        if (expeditionMessage.ExpeditionName is not null) {
+            expeditionName = expeditionMessage.ExpeditionName;
+        }
+
+        _window.SetGoals(expeditionName, expeditionMessage.Goals);
     }
 }

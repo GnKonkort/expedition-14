@@ -8,4 +8,7 @@ public sealed partial class ExpeditionRuleComponent : Component {
 
     [DataField(required: true)]
     public List<EntitySpawnEntry> RulesToSpawn;
+
+    [DataField]
+    public string? ExpeditionName;
 }
