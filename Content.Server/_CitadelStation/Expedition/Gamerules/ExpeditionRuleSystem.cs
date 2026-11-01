@@ -35,7 +35,9 @@ public sealed partial class ExpeditionRuleSystem : GameRuleSystem<ExpeditionRule
 
         foreach (var rule in picked)
         {
-            GameTicker.AddGameRule(rule);
+            if (GameTicker.AddGameRule(rule) is { } ruleEnt) {
+                GameTicker.StartGameRule(ruleEnt);
+            }
         }
     }
 
