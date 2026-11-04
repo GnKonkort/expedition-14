@@ -381,6 +381,11 @@ namespace Content.Server.Administration.Managers
                 return;
             }
 
+            // CitadelStation: the player can disconnect while admin data loads; their content data is gone
+            // by then and touching it crashed the whole server.
+            if (session.Status == SessionStatus.Disconnected || session.ContentData() == null)
+                return;
+
             var (dat, rankId, specialLogin) = adminDat.Value;
             var reg = new AdminReg(session, dat)
             {
