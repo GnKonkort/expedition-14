@@ -412,6 +412,15 @@ public abstract class SharedSubGridHostFollowSystem : VirtualController
         OnAttachmentSnapped(uid, xform);
     }
 
+    /// <summary>Push the current host-relative velocities onto the body right now (ground driving).</summary>
+    public void ApplyRideVelocity(EntityUid uid, SubGridComponent sub, PhysicsComponent body)
+    {
+        if (sub.HostGrid is not { } host || !sub.HostPoseValid || Deleted(host))
+            return;
+
+        ApplyVelocity(uid, sub, body, host);
+    }
+
     protected void ApplyVelocity(EntityUid uid, SubGridComponent sub, PhysicsComponent body, EntityUid host)
     {
         var hostXform = Transform(host);
@@ -501,6 +510,10 @@ public abstract class SharedSubGridHostFollowSystem : VirtualController
         host = default;
         var mapId = selfXform.MapID;
         if (mapId == MapId.Nullspace)
+            return false;
+
+        // Arc hovers ride their own path between grids; they never attach to a host.
+        if (HasComp<Content.Shared._CitadelStation.SubGrid.Arc.ArcHoverComponent>(self))
             return false;
 
         var worldMatrix = TransformSystem.GetWorldMatrix(selfXform);

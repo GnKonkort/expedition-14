@@ -1,0 +1,27 @@
+# Arc hover network ports (multitool links).
+- type: sourcePort
+  id: ArcPathOut
+  name: arc-port-name-path-out
+  description: arc-port-description-path-out
+  defaultLinks: [ ArcPathIn ]
+
+- type: sinkPort
+  id: ArcPathIn
+  name: arc-port-name-path-in
+  description: arc-port-description-path-in
+
+- type: sinkPort
+  id: ArcCall
+  name: arc-port-name-call
+  description: arc-port-description-call
+
+- type: sourcePort
+  id: ArcConsoleLink
+  name: arc-port-name-console
+  description: arc-port-description-console
+  defaultLinks: [ ArcConsoleIn ]
+
+- type: sinkPort
+  id: ArcConsoleIn
+  name: arc-port-name-console-in
+  description: arc-port-description-console-in

@@ -89,6 +89,10 @@ public sealed class SubGridHostFollowSystem : SharedSubGridHostFollowSystem
 
     private void OnSubGridUpdatePredicted(Entity<SubGridComponent> ent, ref UpdateIsPredictedEvent args)
     {
+        // Arc hovers are server-placed on their path; predicting them made the client fight the server.
+        if (HasComp<Content.Shared._CitadelStation.SubGrid.Arc.ArcHoverComponent>(ent))
+            return;
+
         if (_players.LocalEntity is not { } player)
             return;
 

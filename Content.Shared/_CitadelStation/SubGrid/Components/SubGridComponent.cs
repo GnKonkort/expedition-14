@@ -30,6 +30,54 @@ public sealed partial class SubGridComponent : Component
     [DataField, AutoNetworkedField]
     public SubGridMovementMode Mode = SubGridMovementMode.Fighter;
 
+    /// <summary>Cars / tanks: flight selected on the core (see <see cref="SubGridAntigravComponent.Flying"/>).</summary>
+    [DataField, AutoNetworkedField]
+    public bool Flying;
+
+    /// <summary>
+    /// Handling profile actually in use right now. Equals <see cref="Mode"/>, except a flying car / tank in
+    /// open space handles like a hover tank. Server-maintained.
+    /// </summary>
+    [ViewVariables]
+    public SubGridMovementMode EffectiveMode = SubGridMovementMode.Fighter;
+
+    /// <summary>
+    /// Car / tank on the ground (host grid + gravity): driven like a vehicle instead of a shuttle.
+    /// Server-maintained each tick.
+    /// </summary>
+    [ViewVariables]
+    public bool Grounded;
+
+    /// <summary>Pilot input captured from the console last tick (ground driving). -1..1, forward / right positive.</summary>
+    [ViewVariables]
+    public float DriveThrottle;
+
+    [ViewVariables]
+    public float DriveSteer;
+
+    [ViewVariables]
+    public float DriveBrake;
+
+    /// <summary>Tick the drive input was captured on; input older than a tick counts as released.</summary>
+    [ViewVariables]
+    public Robust.Shared.Timing.GameTick DriveInputTick;
+
+    /// <summary>Ground driving: where the turning pivot should be after the last step (host-local).</summary>
+    [ViewVariables]
+    public System.Numerics.Vector2 GroundPivotExpected;
+
+    /// <summary>Ground driving: commanded pivot velocity (host-local). Model state, not re-measured each step.</summary>
+    [ViewVariables]
+    public System.Numerics.Vector2 GroundPivotVelocity;
+
+    /// <summary>False after a real push (wall / vehicle): next step re-measures from the ride velocity.</summary>
+    [ViewVariables]
+    public bool GroundPivotValid;
+
+    /// <summary>Car: current front-wheel steering angle (rad, positive = right). Turns at a finite rate.</summary>
+    [ViewVariables]
+    public float SteerAngle;
+
     /// <summary>
     /// Authoritative boarding/exit tiles (stairs/docks). Checked via SubGrid world transform,
     /// not stair entity pose — survives host motion and temporary stair reparents.

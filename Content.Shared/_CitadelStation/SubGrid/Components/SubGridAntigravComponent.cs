@@ -15,6 +15,17 @@ public sealed partial class SubGridAntigravComponent : Component
     [DataField, AutoNetworkedField]
     public SubGridMovementMode Mode = SubGridMovementMode.Fighter;
 
+    /// <summary>
+    /// Cars / tanks only: flight instead of driving. Flight only works in open space (thrusters);
+    /// over another grid the vehicle keeps driving on its wheels / tracks.
+    /// </summary>
+    [DataField, AutoNetworkedField]
+    public bool Flying;
+
+    /// <summary>Core took breakage damage: it no longer holds the vehicle together or drives it.</summary>
+    [DataField, AutoNetworkedField]
+    public bool Broken;
+
     /// <summary>Cycles mode on alt-activate / verb.</summary>
     [DataField]
     public List<SubGridMovementMode> ModeCycle = new()

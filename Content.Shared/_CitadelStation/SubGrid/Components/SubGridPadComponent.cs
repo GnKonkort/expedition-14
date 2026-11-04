@@ -1,3 +1,4 @@
+using Content.Shared._CitadelStation.SubGrid;
 using Robust.Shared.Prototypes;
 
 namespace Content.Shared._CitadelStation.SubGrid.Components;
@@ -49,6 +50,23 @@ public sealed partial class SubGridPadComponent : Component
 
     [DataField]
     public string FloorTileId = "Plating";
+
+    /// <summary>
+    /// Current design on this machine. Kept server-side so it survives closing the window and is shared
+    /// by everyone using the fabricator.
+    /// </summary>
+    [ViewVariables]
+    public SubGridFabricatorCell[] Blueprint = new SubGridFabricatorCell[SubGridFabricatorConstants.CellCount];
+
+    /// <summary>Vehicle type selected for the current design.</summary>
+    [ViewVariables]
+    public SubGridVehicleType BlueprintType = SubGridVehicleType.Car;
+
+    [DataField]
+    public EntProtoId WheelPrototype = "SubGridWheel";
+
+    [DataField]
+    public EntProtoId TrackPrototype = "SubGridTrack";
 
     /// <summary>Minimum dot product between pad facing and vector-to-user (front arc).</summary>
     [DataField]

@@ -25,6 +25,9 @@ public sealed class MoverController : SharedMoverController
         "Active amount of InputMovers being processed by MoverController");
 
     [Dependency] private readonly ThrusterSystem _thruster = default!;
+
+    [Dependency] private readonly Content.Server._CitadelStation.SubGrid.Systems.SubGridDriveController _subGridDrive = default!; // CitadelStation
+    [Dependency] private readonly Content.Server._CitadelStation.SubGrid.Arc.ArcTrainSystem _arcTrains = default!; // CitadelStation
     [Dependency] private readonly SharedTransformSystem _xformSystem = default!;
 
     private Dictionary<EntityUid, (ShuttleComponent, List<(EntityUid, PilotComponent, InputMoverComponent, TransformComponent)>)> _shuttlePilots = new();
@@ -356,6 +359,15 @@ public sealed class MoverController : SharedMoverController
             linearInput /= Math.Max(1, linearCount);
             angularInput /= Math.Max(1, angularCount);
             brakeInput /= Math.Max(1, brakeCount);
+
+            // CitadelStation: arc hovers run on their path; cars / tanks on the ground are driven like vehicles.
+            if (_arcTrains.TryCaptureInput(shuttleUid, linearInput, brakeInput) ||
+                _subGridDrive.TryCaptureGroundInput(shuttleUid, linearInput, angularInput, brakeInput))
+            {
+                _thruster.DisableLinearThrusters(shuttle);
+                _thruster.SetAngularThrust(shuttle, false);
+                continue;
+            }
 
             // Handle shuttle movement
             if (brakeInput > 0f)

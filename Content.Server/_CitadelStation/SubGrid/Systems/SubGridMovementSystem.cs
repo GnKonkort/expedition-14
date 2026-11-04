@@ -36,6 +36,7 @@ public sealed class SubGridMovementSystem : EntitySystem
     [Dependency] private readonly IGameTiming _timing = default!;
     [Dependency] private readonly EntityLookupSystem _lookup = default!;
     [Dependency] private readonly SubGridHostFollowSystem _hostFollow = default!;
+    [Dependency] private readonly IMapManager _mapManager = default!;
 
     private static readonly ProtoId<TagPrototype> WallTag = "Wall";
     private static readonly ProtoId<TagPrototype> WindowTag = "Window";
@@ -71,6 +72,10 @@ public sealed class SubGridMovementSystem : EntitySystem
         var query = EntityQueryEnumerator<SubGridComponent, PhysicsComponent, TransformComponent, MapGridComponent>();
         while (query.MoveNext(out var uid, out var sub, out var body, out var xform, out var grid))
         {
+            // Arc hovers are placed on their path by ArcTrainSystem; no wall resolve / mode handling here.
+            if (HasComp<Content.Shared._CitadelStation.SubGrid.Arc.ArcHoverComponent>(uid))
+                continue;
+
             if (!sub.DriveEnabled)
             {
                 if (body.LinearVelocity.LengthSquared() > 0.0001f || MathF.Abs(body.AngularVelocity) > 0.0001f)
@@ -88,7 +93,7 @@ public sealed class SubGridMovementSystem : EntitySystem
                 continue;
             }
 
-            switch (sub.Mode)
+            switch (sub.EffectiveMode)
             {
                 case SubGridMovementMode.Tracks:
                     if (IsNearForeignGrid(uid, xform))
@@ -147,7 +152,9 @@ public sealed class SubGridMovementSystem : EntitySystem
         };
         shuttle.DampingModifier = shuttle.BodyModifier;
         // Fighter = free yaw like a normal shuttle; other modes lock rotation.
-        var fixedRot = mode is not SubGridMovementMode.Fighter;
+        // Hover profiles lock yaw. Fighters and ground vehicles turn: cars / tanks are steered by
+        // SubGridDriveController on the ground and by gyroscopes elsewhere.
+        var fixedRot = mode is SubGridMovementMode.Hover or SubGridMovementMode.ArcHover;
         _physics.SetFixedRotation(gridUid, fixedRot, body: body);
         if (mode == SubGridMovementMode.Fighter)
         {
@@ -269,6 +276,23 @@ public sealed class SubGridMovementSystem : EntitySystem
                 hit = true;
             }
 
+            // Other vehicles block like walls. Hulls phase through MapGrids in physics (so pads can sit
+            // on stations), so pad-vs-pad needs the same manual resolve. A parked pad is a wall; when both
+            // are driving each takes half the separation (the other pad resolves its half itself).
+            if (sub.DriveEnabled)
+            {
+                var padMtv = ResolveAgainstOtherPads(uid, xform.MapID, ourWorldAabb, invMat);
+                if (padMtv.LengthSquared() > 0.0001f)
+                {
+                    var mtv = worldRot.RotateVec(padMtv);
+                    if (mtv.LengthSquared() > separation.LengthSquared())
+                        separation = mtv;
+
+                    KillInboundVelocity(uid, sub, body, mtv.Normalized());
+                    hit = true;
+                }
+            }
+
             if (separation.LengthSquared() <= 0.0001f)
                 break;
 
@@ -286,6 +310,8 @@ public sealed class SubGridMovementSystem : EntitySystem
         // Grinding a corner while yawing re-embeds the pad every tick — stop the spin on contact.
         if (hit)
         {
+            // Ground driving model must pick up the push instead of driving back into it.
+            sub.GroundPivotValid = false;
             if (MathF.Abs(sub.RelativeAngularVelocity) > 0f)
                 sub.RelativeAngularVelocity = 0f;
             if (sub.HostGrid == null && MathF.Abs(body.AngularVelocity) > 0f)
@@ -311,6 +337,161 @@ public sealed class SubGridMovementSystem : EntitySystem
             body.LinearVelocity.Length());
         _wallHitsSinceLog = 0;
         _nextWallLog = _timing.CurTime + TimeSpan.FromSeconds(1);
+    }
+
+    private List<Entity<MapGridComponent>> _padGrids = new();
+    private readonly List<Box2> _probeBoxes = new();
+
+    /// <summary>
+    /// Would this SubGrid, placed at <paramref name="worldOrigin"/> / <paramref name="worldRot"/>, overlap a wall,
+    /// closed door or other blocker, or another vehicle (except <paramref name="ignoreGrids"/>)? Used by arc
+    /// hovers, which are placed on their path rather than pushed by physics.
+    /// </summary>
+    public bool WouldHitBlockers(
+        EntityUid uid,
+        MapGridComponent grid,
+        MapId mapId,
+        Vector2 worldOrigin,
+        Angle worldRot,
+        HashSet<EntityUid> ignoreGrids)
+    {
+        if (!TryComp(uid, out SubGridComponent? sub))
+            return false;
+
+        _probeBoxes.Clear();
+        var tileSize = grid.TileSize;
+        var half = MathF.Max(0.35f, tileSize * 0.5f + sub.BumperEnlarge);
+        var tiles = _map.GetAllTilesEnumerator(uid, grid);
+        while (tiles.MoveNext(out var tileRef))
+        {
+            if (tileRef is not { } t || t.Tile.IsEmpty)
+                continue;
+
+            var c = new Vector2((t.GridIndices.X + 0.5f) * tileSize, (t.GridIndices.Y + 0.5f) * tileSize);
+            _probeBoxes.Add(Box2.CenteredAround(c, new Vector2(half * 2f, half * 2f)));
+        }
+
+        if (_probeBoxes.Count == 0)
+            return false;
+
+        var worldMat = Matrix3Helpers.CreateTransform(worldOrigin, worldRot);
+        Matrix3x2.Invert(worldMat, out var invMat);
+        var worldAabb = Box2.Empty;
+        var first = true;
+        foreach (var box in _probeBoxes)
+        {
+            var w = worldMat.TransformBox(box);
+            worldAabb = first ? w : worldAabb.Union(w);
+            first = false;
+        }
+
+        foreach (var other in _lookup.GetEntitiesIntersecting(mapId, worldAabb, LookupFlags.Static))
+        {
+            if (other == uid || _gridQuery.HasComp(other) || HasComp<SubGridPerimeterComponent>(other))
+                continue;
+            if (!TryComp(other, out TransformComponent? otherXform) || otherXform.MapUid == null)
+                continue;
+            if (otherXform.GridUid is { } g && (g == uid || ignoreGrids.Contains(g)))
+                continue;
+            if (!IsHullBlocker(other, otherXform) || !_fixturesQuery.TryGetComponent(other, out var fixtures))
+                continue;
+
+            var xf = _physics.GetRelativePhysicsTransform((other, otherXform), otherXform.MapUid.Value);
+            foreach (var fix in fixtures.Fixtures.Values)
+            {
+                if (!fix.Hard || (fix.CollisionLayer & (int) CollisionGroup.Impassable) == 0)
+                    continue;
+
+                var worldBox = fix.Shape.ComputeAABB(xf, 0);
+                if (!worldAabb.Intersects(worldBox))
+                    continue;
+
+                var count = GetLocalPolygon(fix.Shape, xf, worldBox, invMat, _polyBuffer);
+                var poly = new ReadOnlySpan<Vector2>(_polyBuffer, 0, count);
+                foreach (var floor in _probeBoxes)
+                {
+                    if (TryPolygonMtv(floor, poly, out _))
+                        return true;
+                }
+            }
+        }
+
+        // Other vehicles (not our own train).
+        _padGrids.Clear();
+        _mapManager.FindGridsIntersecting(mapId, worldAabb, ref _padGrids);
+        foreach (var (otherUid, otherGrid) in _padGrids)
+        {
+            if (otherUid == uid || ignoreGrids.Contains(otherUid) || !TryComp(otherUid, out SubGridComponent? otherSub))
+                continue;
+
+            var otherMat = _transform.GetWorldMatrix(otherUid);
+            var otherHalf = MathF.Max(0.35f, otherGrid.TileSize * 0.5f + otherSub.BumperEnlarge);
+            var otherTiles = _map.GetAllTilesEnumerator(otherUid, otherGrid);
+            while (otherTiles.MoveNext(out var tileRef))
+            {
+                if (tileRef is not { } t || t.Tile.IsEmpty)
+                    continue;
+
+                var c = new Vector2((t.GridIndices.X + 0.5f) * otherGrid.TileSize, (t.GridIndices.Y + 0.5f) * otherGrid.TileSize);
+                _polyBuffer[0] = Vector2.Transform(Vector2.Transform(c + new Vector2(-otherHalf, -otherHalf), otherMat), invMat);
+                _polyBuffer[1] = Vector2.Transform(Vector2.Transform(c + new Vector2(otherHalf, -otherHalf), otherMat), invMat);
+                _polyBuffer[2] = Vector2.Transform(Vector2.Transform(c + new Vector2(otherHalf, otherHalf), otherMat), invMat);
+                _polyBuffer[3] = Vector2.Transform(Vector2.Transform(c + new Vector2(-otherHalf, otherHalf), otherMat), invMat);
+                var poly = new ReadOnlySpan<Vector2>(_polyBuffer, 0, 4);
+                foreach (var floor in _probeBoxes)
+                {
+                    if (TryPolygonMtv(floor, poly, out _))
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Largest local-space MTV pushing our floor tiles out of any other SubGrid's floor tiles.</summary>
+    private Vector2 ResolveAgainstOtherPads(EntityUid uid, MapId mapId, Box2 ourWorldAabb, Matrix3x2 invMat)
+    {
+        _padGrids.Clear();
+        _mapManager.FindGridsIntersecting(mapId, ourWorldAabb, ref _padGrids);
+
+        var best = Vector2.Zero;
+        foreach (var (otherUid, otherGrid) in _padGrids)
+        {
+            if (otherUid == uid || !TryComp(otherUid, out SubGridComponent? otherSub))
+                continue;
+
+            var share = otherSub.DriveEnabled ? 0.5f : 1f;
+            var otherMat = _transform.GetWorldMatrix(otherUid);
+            var tileSize = otherGrid.TileSize;
+            var half = MathF.Max(0.35f, tileSize * 0.5f + otherSub.BumperEnlarge);
+
+            var tiles = _map.GetAllTilesEnumerator(otherUid, otherGrid);
+            while (tiles.MoveNext(out var tileRef))
+            {
+                if (tileRef is not { } t || t.Tile.IsEmpty)
+                    continue;
+
+                var c = new Vector2((t.GridIndices.X + 0.5f) * tileSize, (t.GridIndices.Y + 0.5f) * tileSize);
+                _polyBuffer[0] = Vector2.Transform(Vector2.Transform(c + new Vector2(-half, -half), otherMat), invMat);
+                _polyBuffer[1] = Vector2.Transform(Vector2.Transform(c + new Vector2(half, -half), otherMat), invMat);
+                _polyBuffer[2] = Vector2.Transform(Vector2.Transform(c + new Vector2(half, half), otherMat), invMat);
+                _polyBuffer[3] = Vector2.Transform(Vector2.Transform(c + new Vector2(-half, half), otherMat), invMat);
+                var poly = new ReadOnlySpan<Vector2>(_polyBuffer, 0, 4);
+
+                foreach (var floor in _floorBoxes)
+                {
+                    if (!TryPolygonMtv(floor, poly, out var tileMtv))
+                        continue;
+
+                    tileMtv *= share;
+                    if (tileMtv.LengthSquared() > best.LengthSquared())
+                        best = tileMtv;
+                }
+            }
+        }
+
+        return best;
     }
 
     private void CollectFloorBoxes(EntityUid uid, SubGridComponent sub, MapGridComponent grid)
@@ -532,7 +713,7 @@ public sealed class SubGridMovementSystem : EntitySystem
         if (!ent.Comp.DriveEnabled)
             return;
 
-        switch (ent.Comp.Mode)
+        switch (ent.Comp.EffectiveMode)
         {
             case SubGridMovementMode.Hover:
             case SubGridMovementMode.ArcHover:
@@ -595,7 +776,7 @@ public sealed class SubGridMovementSystem : EntitySystem
         if (!HasComp<DamageableComponent>(other))
             return;
 
-        switch (ent.Comp.Mode)
+        switch (ent.Comp.EffectiveMode)
         {
             case SubGridMovementMode.Tracks:
                 if (speed < TracksCrushSpeed)

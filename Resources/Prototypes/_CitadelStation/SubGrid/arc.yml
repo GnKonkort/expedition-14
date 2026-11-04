@@ -1,0 +1,87 @@
+# Arc hover stop: link stops together with a multitool (Arc path out -> Arc path in) to lay a path.
+- type: entity
+  parent: BaseStructure
+  id: ArcStop
+  name: arc hover stop
+  description: Projects an arc path to every stop it is linked to. Arc hovers ride these paths.
+  placement:
+    mode: SnapgridCenter
+  components:
+  - type: Transform
+    anchored: true
+  - type: Sprite
+    sprite: Objects/Devices/station_beacon.rsi
+    state: blink
+    drawdepth: Objects
+  - type: Physics
+    bodyType: Static
+  - type: Fixtures
+    fixtures:
+      fix1:
+        shape:
+          !type:PhysShapeAabb
+          bounds: "-0.25,-0.25,0.25,0.25"
+        density: 50
+        hard: false
+        layer:
+        - LowImpassable
+  - type: InteractionOutline
+  - type: Clickable
+  - type: ArcStop
+  - type: DeviceNetwork
+    deviceNetId: Wireless
+  - type: WirelessNetworkConnection
+    range: 200
+  - type: DeviceLinkSource
+    range: 80 # arc paths span between grids
+    ports:
+    - ArcPathOut
+  - type: DeviceLinkSink
+    ports:
+    - ArcPathIn
+    - ArcCall
+    - ArcConsoleIn
+  - type: Damageable
+    damageContainer: StructuralInorganic
+    damageModifierSet: StructuralMetallic
+  - type: Destructible
+    thresholds:
+    - trigger:
+        !type:DamageTrigger
+        damage: 200
+      behaviors:
+      - !type:DoActsBehavior
+        acts: [ "Destruction" ]
+
+# Stop console: network info, call / send the hover, schedule, and the hover builder.
+# Link it to a stop with a multitool, or place it within 3 tiles of one.
+- type: entity
+  parent: BaseComputer
+  id: ArcStopConsole
+  name: arc stop console
+  description: Controls the arc hover network this stop belongs to.
+  components:
+  - type: ApcPowerReceiver
+    needsPower: false
+    powerLoad: 0
+  - type: ArcStopConsole
+  - type: ActivatableUI
+    key: enum.ArcStopConsoleUiKey.Key
+  - type: UserInterface
+    interfaces:
+      enum.ArcStopConsoleUiKey.Key:
+        type: ArcStopConsoleBoundUserInterface
+  - type: DeviceNetwork
+    deviceNetId: Wireless
+  - type: WirelessNetworkConnection
+    range: 200
+  - type: DeviceLinkSource
+    ports:
+    - ArcConsoleLink
+
+# Call button: an ordinary signal button; link its "Pressed" output to a stop's "Arc call" input.
+- type: entity
+  parent: SignalButton
+  id: ArcCallButton
+  name: arc hover call button
+  description: Calls the nearest arc hover of the network to the linked stop.

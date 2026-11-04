@@ -24,6 +24,7 @@ public sealed class SubGridOcclusionSystem : EntitySystem
     [Dependency] private readonly EntityLookupSystem _lookup = default!;
     [Dependency] private readonly SpriteSystem _sprite = default!;
     [Dependency] private readonly IGameTiming _timing = default!;
+    [Dependency] private readonly IMapManager _mapManager = default!;
 
     private EntityQuery<MapGridComponent> _gridQuery;
     private EntityQuery<SubGridComponent> _subQuery;
@@ -36,6 +37,7 @@ public sealed class SubGridOcclusionSystem : EntitySystem
     private readonly Dictionary<EntityUid, int> _covered = new();
     private readonly HashSet<EntityUid> _shouldCover = new();
     private readonly List<EntityUid> _restoreBuffer = new();
+    private List<Entity<MapGridComponent>> _hostGrids = new();
 
     /// <summary>Draw depth used while covered — below SubGridTileOverlay (FloorTiles / FloorObjects).</summary>
     private const int CoveredDrawDepth = (int) DrawDepth.BelowFloor;
@@ -74,6 +76,27 @@ public sealed class SubGridOcclusionSystem : EntitySystem
             {
                 if (ShouldCoverUnder(ent, subUid, grid, xform))
                     _shouldCover.Add(ent);
+            }
+
+            // Anchored things with no hard fixture (arc stops, floor fixtures…) can be missing from the lookup
+            // trees above — walk the tiles of the grids underneath and take what is anchored there too.
+            _hostGrids.Clear();
+            _mapManager.FindGridsIntersecting(xform.MapID, worldAabb, ref _hostGrids);
+            foreach (var (hostUid, hostGrid) in _hostGrids)
+            {
+                if (hostUid == subUid || _subQuery.HasComp(hostUid))
+                    continue;
+
+                var hostLocal = _transform.GetInvWorldMatrix(hostUid).TransformBox(worldAabb);
+                foreach (var tile in _map.GetLocalTilesIntersecting(hostUid, hostGrid, hostLocal))
+                {
+                    var anchored = _map.GetAnchoredEntitiesEnumerator(hostUid, hostGrid, tile.GridIndices);
+                    while (anchored.MoveNext(out var ent))
+                    {
+                        if (!_shouldCover.Contains(ent.Value) && ShouldCoverUnder(ent.Value, subUid, grid, xform))
+                            _shouldCover.Add(ent.Value);
+                    }
+                }
             }
         }
 

@@ -450,6 +450,12 @@ public abstract partial class SharedStunSystem
 
         foreach (var ent in intersecting)
         {
+            // CitadelStation: riders phase through SubGrid hulls and boarding barriers (PreventCollide),
+            // so they never count as "no room to stand". The barrier sits on every pad tile.
+            if (HasComp<Content.Shared._CitadelStation.SubGrid.Components.SubGridComponent>(ent) ||
+                HasComp<Content.Shared._CitadelStation.SubGrid.Components.SubGridPerimeterComponent>(ent))
+                continue;
+
             if (!fixtureQuery.TryGetComponent(ent, out var fixtures))
                 continue;
 

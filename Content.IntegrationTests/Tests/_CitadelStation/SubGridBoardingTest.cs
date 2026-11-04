@@ -102,6 +102,69 @@ public sealed class SubGridBoardingTest
     }
 
     /// <summary>
+    /// A knocked-down rider must be able to stand up on the pad: boarding barriers and the hull are
+    /// phased through by riders and must not count as "no room to stand".
+    /// </summary>
+    [Test]
+    public async Task RiderCanStandUpOnPad()
+    {
+        await using var pair = await PoolManager.GetServerClient();
+        var server = pair.Server;
+        var entMan = server.EntMan;
+        var mapSys = entMan.System<SharedMapSystem>();
+        var stun = entMan.System<SharedStunSystem>();
+        var tileDefs = server.ResolveDependency<ITileDefinitionManager>();
+
+        var testMap = await pair.CreateTestMap();
+        var host = testMap.Grid.Owner;
+        EntityUid sub = default;
+        EntityUid mob = default;
+
+        await server.WaitPost(() =>
+        {
+            var plating = new Tile(tileDefs["Plating"].TileId);
+            for (var x = -3; x <= 5; x++)
+            for (var y = -3; y <= 3; y++)
+            {
+                mapSys.SetTile(host, testMap.Grid.Comp, new Vector2i(x, y), plating);
+            }
+
+            var gravity = entMan.EnsureComponent<GravityComponent>(host);
+            entMan.System<GravitySystem>().EnableGravity(host, gravity);
+
+            var subGrid = server.MapMan.CreateGridEntity(testMap.MapId);
+            sub = subGrid.Owner;
+            for (var x = 0; x <= 2; x++)
+            for (var y = 0; y <= 2; y++)
+            {
+                mapSys.SetTile(sub, subGrid.Comp, new Vector2i(x, y), plating);
+            }
+
+            entMan.AddComponent<SubGridComponent>(sub);
+            mob = entMan.SpawnEntity("MobHuman", new EntityCoordinates(sub, 1.5f, 1.5f));
+        });
+
+        await server.WaitRunTicks(10);
+
+        await server.WaitPost(() =>
+        {
+            Assert.That(entMan.GetComponent<TransformComponent>(mob).ParentUid, Is.EqualTo(sub));
+            Assert.That(stun.TryKnockdown(mob, TimeSpan.FromSeconds(0.5), true, autoStand: true), Is.True);
+        });
+
+        // Knockdown (0.5 s) + stand-up do-after; generous margin.
+        await server.WaitRunTicks(150);
+
+        await server.WaitAssertion(() =>
+        {
+            Assert.That(entMan.HasComponent<KnockedDownComponent>(mob), Is.False,
+                "Rider must be able to stand up on the pad (invisible boarding barriers block it).");
+        });
+
+        await pair.CleanReturnAsync();
+    }
+
+    /// <summary>
     /// A rider standing still on the pad must not be shoved around by the pad's own hull fixtures.
     /// </summary>
     [Test]

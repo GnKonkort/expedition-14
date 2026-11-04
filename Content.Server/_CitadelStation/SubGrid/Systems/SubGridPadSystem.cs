@@ -11,6 +11,7 @@ using Content.Shared.UserInterface;
 using Content.Shared._CitadelStation.SubGrid;
 using Content.Shared._CitadelStation.SubGrid.Components;
 using Robust.Server.GameObjects;
+using Robust.Shared.Containers;
 using Robust.Shared.Map;
 using Robust.Shared.Map.Components;
 using Robust.Shared.Maths;
@@ -36,6 +37,7 @@ public sealed class SubGridPadSystem : EntitySystem
     [Dependency] private readonly SubGridSystem _subGrids = default!;
     [Dependency] private readonly SharedPhysicsSystem _physics = default!;
     [Dependency] private readonly UserInterfaceSystem _ui = default!;
+    [Dependency] private readonly SubGridAntigravSystem _antigrav = default!;
 
     public override void Initialize()
     {
@@ -43,6 +45,10 @@ public sealed class SubGridPadSystem : EntitySystem
         SubscribeLocalEvent<SubGridPadComponent, AfterActivatableUIOpenEvent>(OnUiOpened);
         SubscribeLocalEvent<SubGridPadComponent, SubGridFabricatorAssembleMessage>(OnAssemble);
         SubscribeLocalEvent<SubGridPadComponent, SubGridFabricatorClearMessage>(OnClear);
+        SubscribeLocalEvent<SubGridPadComponent, SubGridFabricatorSetBlueprintMessage>(OnSetBlueprint);
+        // Keep the materials readout live while the window is open.
+        SubscribeLocalEvent<SubGridPadComponent, EntInsertedIntoContainerMessage>(OnSlotChanged);
+        SubscribeLocalEvent<SubGridPadComponent, EntRemovedFromContainerMessage>(OnSlotChanged);
         Log.Info("SubGridPadSystem initialized (fabricator UI)");
     }
 
@@ -53,7 +59,28 @@ public sealed class SubGridPadSystem : EntitySystem
 
     private void OnClear(Entity<SubGridPadComponent> ent, ref SubGridFabricatorClearMessage args)
     {
+        Array.Clear(ent.Comp.Blueprint);
         UpdateUiState(ent, args.Actor);
+    }
+
+    private void OnSetBlueprint(Entity<SubGridPadComponent> ent, ref SubGridFabricatorSetBlueprintMessage args)
+    {
+        if (args.Cells.Length != SubGridFabricatorConstants.CellCount)
+            return;
+
+        Array.Copy(args.Cells, ent.Comp.Blueprint, SubGridFabricatorConstants.CellCount);
+        ent.Comp.BlueprintType = args.Type;
+        UpdateUiState(ent);
+    }
+
+    private void OnSlotChanged(Entity<SubGridPadComponent> ent, ref EntInsertedIntoContainerMessage args)
+    {
+        UpdateUiState(ent);
+    }
+
+    private void OnSlotChanged(Entity<SubGridPadComponent> ent, ref EntRemovedFromContainerMessage args)
+    {
+        UpdateUiState(ent);
     }
 
     private void OnAssemble(Entity<SubGridPadComponent> ent, ref SubGridFabricatorAssembleMessage args)
@@ -67,13 +94,18 @@ public sealed class SubGridPadSystem : EntitySystem
             return;
         }
 
+        // Whatever was sent is the latest design — keep it even if assembly fails below.
+        Array.Copy(cells, ent.Comp.Blueprint, SubGridFabricatorConstants.CellCount);
+        ent.Comp.BlueprintType = args.Type;
+        var type = args.Type;
+
         if (!IsFrontActivation(ent, user))
         {
             _popup.PopupEntity(Loc.GetString("subgrid-pad-need-front"), ent, user);
             return;
         }
 
-        if (!TryValidateBlueprint(cells, out var error, out var occupied))
+        if (!TryValidateBlueprint(cells, type, out var error, out var occupied))
         {
             _popup.PopupEntity(error, ent, user);
             UpdateUiState(ent, user);
@@ -87,7 +119,7 @@ public sealed class SubGridPadSystem : EntitySystem
             return;
         }
 
-        if (!TrySpawnFromBlueprint(ent, cells, occupied, out var gridUid))
+        if (!TrySpawnFromBlueprint(ent, cells, type, occupied, out var gridUid))
         {
             _popup.PopupEntity(Loc.GetString("subgrid-pad-blocked"), ent, user);
             return;
@@ -107,7 +139,8 @@ public sealed class SubGridPadSystem : EntitySystem
     {
         CountMaterials(ent, out var steelHave, out var uraniumHave);
         var state = new SubGridFabricatorBoundUserInterfaceState(
-            new SubGridFabricatorCell[SubGridFabricatorConstants.CellCount],
+            (SubGridFabricatorCell[]) ent.Comp.Blueprint.Clone(),
+            ent.Comp.BlueprintType,
             steelHave,
             uraniumHave,
             ent.Comp.SteelSheetsRequired,
@@ -133,13 +166,14 @@ public sealed class SubGridPadSystem : EntitySystem
 
     private bool TryValidateBlueprint(
         SubGridFabricatorCell[] cells,
+        SubGridVehicleType type,
         out string error,
         out List<(int X, int Y, SubGridFabricatorCell Cell)> occupied)
     {
         error = string.Empty;
         occupied = new();
 
-        if (!SubGridFabricatorConstants.TryValidate(cells, out var errId))
+        if (!SubGridFabricatorConstants.TryValidate(cells, type, out var errId))
         {
             error = Loc.GetString(errId);
             return false;
@@ -220,6 +254,7 @@ public sealed class SubGridPadSystem : EntitySystem
     private bool TrySpawnFromBlueprint(
         Entity<SubGridPadComponent> ent,
         SubGridFabricatorCell[] cells,
+        SubGridVehicleType type,
         List<(int X, int Y, SubGridFabricatorCell Cell)> occupied,
         out EntityUid gridUid)
     {
@@ -247,23 +282,67 @@ public sealed class SubGridPadSystem : EntitySystem
         var padWorld = _transform.GetWorldPosition(padXform);
         var centerWorld = padWorld + facingVec * MathF.Max(ent.Comp.SpawnOffsetTiles, MathF.Max(sizeX, sizeY) * 0.5f + 1.5f);
 
-        var checkBox = Box2.CenteredAround(centerWorld, new Vector2(sizeX + 0.5f, sizeY + 0.5f));
-        var grids = new List<Entity<MapGridComponent>>();
-        _mapManager.FindGridsIntersecting(mapId, checkBox, ref grids);
-        foreach (var g in grids)
+        return TrySpawnVehicle(ent.Comp, mapId, centerWorld, facing, cells, type, out gridUid);
+    }
+
+    /// <summary>
+    /// Build a vehicle from a blueprint with its bounding-box centre at <paramref name="centerWorld"/>, canvas north
+    /// pointing along <paramref name="facing"/>'s local +Y. Prototype ids come from <paramref name="protos"/>.
+    /// Fails if another SubGrid occupies the spot (when <paramref name="checkBlocked"/>).
+    /// </summary>
+    public bool TrySpawnVehicle(
+        SubGridPadComponent protos,
+        MapId mapId,
+        Vector2 centerWorld,
+        Angle facing,
+        SubGridFabricatorCell[] cells,
+        SubGridVehicleType type,
+        out EntityUid gridUid,
+        bool checkBlocked = true)
+    {
+        gridUid = default;
+
+        var occupied = new List<(int X, int Y, SubGridFabricatorCell Cell)>();
+        for (var x = 0; x < SubGridFabricatorConstants.Width; x++)
         {
-            if (HasComp<SubGridComponent>(g.Owner))
-                return false;
+            for (var y = 0; y < SubGridFabricatorConstants.Height; y++)
+            {
+                var cell = cells[SubGridFabricatorConstants.Index(x, y)];
+                if (SubGridFabricatorConstants.IsOccupied(cell))
+                    occupied.Add((x, y, cell));
+            }
+        }
+
+        if (occupied.Count == 0)
+            return false;
+
+        var minX = occupied.Min(c => c.X);
+        var maxX = occupied.Max(c => c.X);
+        var minY = occupied.Min(c => c.Y);
+        var maxY = occupied.Max(c => c.Y);
+        var sizeX = maxX - minX + 1;
+        var sizeY = maxY - minY + 1;
+
+        if (checkBlocked)
+        {
+            var checkBox = Box2.CenteredAround(centerWorld, new Vector2(sizeX + 0.5f, sizeY + 0.5f));
+            var grids = new List<Entity<MapGridComponent>>();
+            _mapManager.FindGridsIntersecting(mapId, checkBox, ref grids);
+            foreach (var g in grids)
+            {
+                if (HasComp<SubGridComponent>(g.Owner))
+                    return false;
+            }
         }
 
         ContentTileDefinition tileDef;
         try
         {
-            tileDef = (ContentTileDefinition) _tileDefs[ent.Comp.FloorTileId];
+            tileDef = (ContentTileDefinition) _tileDefs[protos.FloorTileId];
         }
         catch (Exception e)
         {
-            Log.Error("Fabricator bad floor tile '{Tile}': {Error}", ent.Comp.FloorTileId, e.Message);
+            Log.Error("Fabricator bad floor tile '{Tile}': {Error}", protos.FloorTileId, e.Message);
             return false;
         }
 
@@ -287,6 +366,8 @@ public sealed class SubGridPadSystem : EntitySystem
 
         var sub = EnsureComp<SubGridComponent>(gridUid);
         sub.MaxTiles = 128;
+        sub.Mode = SubGridVehicleTypes.ModeFor(type);
+        sub.EffectiveMode = sub.Mode;
         Dirty(gridUid, sub);
         EnsureComp<GridAtmosphereComponent>(gridUid);
         var gravity = EnsureComp<GravityComponent>(gridUid);
@@ -302,7 +383,9 @@ public sealed class SubGridPadSystem : EntitySystem
 
         try
         {
-            SpawnBlueprintHardware(ent, gridUid, cells, occupied, minX, minY, sizeX, sizeY);
+            SpawnBlueprintHardware(protos, gridUid, cells, type, occupied, minX, minY, sizeX, sizeY);
+            if (type == SubGridVehicleType.Tank)
+                SpawnTracks(protos, gridUid, occupied, minX, minY);
         }
         catch (Exception e)
         {
@@ -318,9 +401,10 @@ public sealed class SubGridPadSystem : EntitySystem
     }
 
     private void SpawnBlueprintHardware(
-        Entity<SubGridPadComponent> ent,
+        SubGridPadComponent protos,
         EntityUid gridUid,
         SubGridFabricatorCell[] cells,
+        SubGridVehicleType type,
         List<(int X, int Y, SubGridFabricatorCell Cell)> occupied,
         int minX,
         int minY,
@@ -333,20 +417,39 @@ public sealed class SubGridPadSystem : EntitySystem
             switch (cell)
             {
                 case SubGridFabricatorCell.Core:
-                    Spawn(ent.Comp.AntigravPrototype, new EntityCoordinates(gridUid, local));
+                {
+                    var core = Spawn(protos.AntigravPrototype, new EntityCoordinates(gridUid, local));
+                    if (TryComp<SubGridAntigravComponent>(core, out var antigrav))
+                    {
+                        antigrav.Mode = SubGridVehicleTypes.ModeFor(type);
+                        antigrav.Flying = false;
+                        Dirty(core, antigrav);
+                        _antigrav.SyncToGrid((core, antigrav));
+                    }
                     break;
+                }
+                case SubGridFabricatorCell.WheelNorth:
+                case SubGridFabricatorCell.WheelEast:
+                case SubGridFabricatorCell.WheelSouth:
+                case SubGridFabricatorCell.WheelWest:
+                {
+                    // Base sprite hangs off the south side; rotate it to the mounted side.
+                    var wheel = Spawn(protos.WheelPrototype, new EntityCoordinates(gridUid, local));
+                    _transform.SetLocalRotation(wheel, CardinalDirection(cell).ToAngle());
+                    break;
+                }
                 case SubGridFabricatorCell.Console:
-                    Spawn(ent.Comp.ConsolePrototype, new EntityCoordinates(gridUid, local));
+                    Spawn(protos.ConsolePrototype, new EntityCoordinates(gridUid, local));
                     break;
                 case SubGridFabricatorCell.Gyroscope:
-                    Spawn(ent.Comp.GyroscopePrototype, new EntityCoordinates(gridUid, local));
+                    Spawn(protos.GyroscopePrototype, new EntityCoordinates(gridUid, local));
                     break;
                 case SubGridFabricatorCell.StairsNorth:
                 case SubGridFabricatorCell.StairsEast:
                 case SubGridFabricatorCell.StairsSouth:
                 case SubGridFabricatorCell.StairsWest:
                 {
-                    var stair = Spawn(ent.Comp.StairsPrototype, new EntityCoordinates(gridUid, local));
+                    var stair = Spawn(protos.StairsPrototype, new EntityCoordinates(gridUid, local));
                     _transform.SetLocalRotation(stair, CardinalDirection(cell).ToAngle());
                     var access = EnsureComp<SubGridAccessComponent>(stair);
                     access.OwnerGrid = gridUid;
@@ -360,7 +463,7 @@ public sealed class SubGridPadSystem : EntitySystem
                 case SubGridFabricatorCell.ThrusterSouth:
                 case SubGridFabricatorCell.ThrusterWest:
                 {
-                    var thruster = Spawn(ent.Comp.ThrusterPrototype, new EntityCoordinates(gridUid, local));
+                    var thruster = Spawn(protos.ThrusterPrototype, new EntityCoordinates(gridUid, local));
                     // Thruster exhaust faces opposite the placement cardinal (sprite/thrust axis).
                     _transform.SetLocalRotation(thruster, CardinalDirection(cell).GetOpposite().ToAngle());
                     break;
@@ -369,12 +472,45 @@ public sealed class SubGridPadSystem : EntitySystem
         }
     }
 
-    private static Direction CardinalDirection(SubGridFabricatorCell cell) => cell switch
+    private static Direction CardinalDirection(SubGridFabricatorCell cell) =>
+        SubGridFabricatorConstants.GetDir(cell) switch
+        {
+            SubGridFabricatorDir.North => Direction.North,
+            SubGridFabricatorDir.East => Direction.East,
+            SubGridFabricatorDir.West => Direction.West,
+            _ => Direction.South,
+        };
+
+    /// <summary>
+    /// Tank tracks: a segment on every tile whose west / east neighbour is empty, hanging off that side.
+    /// </summary>
+    private void SpawnTracks(
+        SubGridPadComponent protos,
+        EntityUid gridUid,
+        List<(int X, int Y, SubGridFabricatorCell Cell)> occupied,
+        int minX,
+        int minY)
     {
-        SubGridFabricatorCell.StairsNorth or SubGridFabricatorCell.ThrusterNorth => Direction.North,
-        SubGridFabricatorCell.StairsEast or SubGridFabricatorCell.ThrusterEast => Direction.East,
-        SubGridFabricatorCell.StairsSouth or SubGridFabricatorCell.ThrusterSouth => Direction.South,
-        SubGridFabricatorCell.StairsWest or SubGridFabricatorCell.ThrusterWest => Direction.West,
-        _ => Direction.South,
-    };
+        var filled = new HashSet<(int, int)>();
+        foreach (var (x, y, _) in occupied)
+        {
+            filled.Add((x, y));
+        }
+
+        foreach (var (x, y, _) in occupied)
+        {
+            var local = new Vector2(x - minX + 0.5f, y - minY + 0.5f);
+            if (!filled.Contains((x - 1, y)))
+            {
+                var track = Spawn(protos.TrackPrototype, new EntityCoordinates(gridUid, local));
+                _transform.SetLocalRotation(track, Direction.West.ToAngle());
+            }
+
+            if (!filled.Contains((x + 1, y)))
+            {
+                var track = Spawn(protos.TrackPrototype, new EntityCoordinates(gridUid, local));
+                _transform.SetLocalRotation(track, Direction.East.ToAngle());
+            }
+        }
+    }
 }

@@ -18,7 +18,8 @@ public sealed class SubGridFabricatorBoundUserInterface : BoundUserInterface
         base.Open();
 
         _window = this.CreateWindow<SubGridFabricatorWindow>();
-        _window.OnAssemble += cells => SendMessage(new SubGridFabricatorAssembleMessage(cells));
+        _window.OnBlueprintChanged += (cells, type) => SendMessage(new SubGridFabricatorSetBlueprintMessage(cells, type));
+        _window.OnAssemble += (cells, type) => SendMessage(new SubGridFabricatorAssembleMessage(cells, type));
         _window.OnClear += () => SendMessage(new SubGridFabricatorClearMessage());
     }
 

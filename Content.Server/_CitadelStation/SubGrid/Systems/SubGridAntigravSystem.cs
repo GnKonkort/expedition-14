@@ -4,6 +4,7 @@ using Content.Server.Shuttles.Systems;
 using Content.Shared.Destructible;
 using Content.Shared.Interaction;
 using Content.Shared.Popups;
+using Content.Shared._CitadelStation.SubGrid;
 using Content.Shared._CitadelStation.SubGrid.Components;
 using Content.Shared.Verbs;
 using Robust.Shared.Physics;
@@ -67,18 +68,43 @@ public sealed class SubGridAntigravSystem : EntitySystem
         if (!args.CanAccess || !args.CanInteract)
             return;
 
+        // Vehicle type is fixed at fabrication; only cars / tanks get a drive <-> flight switch.
+        if (!SubGridVehicleTypes.CanFly(ent.Comp.Mode))
+            return;
+
         var user = args.User;
         args.Verbs.Add(new AlternativeVerb
         {
-            Text = Loc.GetString("subgrid-antigrav-verb-cycle-mode"),
-            Act = () => CycleMode(ent, user),
+            Text = Loc.GetString(ent.Comp.Flying ? "subgrid-antigrav-verb-drive" : "subgrid-antigrav-verb-fly"),
+            Act = () => SetFlying(ent, !ent.Comp.Flying, user),
             Priority = 1,
         });
+    }
+
+    /// <summary>Cars / tanks: switch between driving and open-space flight.</summary>
+    public void SetFlying(Entity<SubGridAntigravComponent> ent, bool flying, EntityUid? user = null)
+    {
+        if (!SubGridVehicleTypes.CanFly(ent.Comp.Mode) || ent.Comp.Flying == flying)
+            return;
+
+        ent.Comp.Flying = flying;
+        Dirty(ent);
+        SyncToGrid(ent);
+
+        if (user != null)
+        {
+            _popup.PopupEntity(
+                Loc.GetString(flying ? "subgrid-antigrav-flight-on" : "subgrid-antigrav-flight-off"),
+                ent,
+                user.Value);
+        }
     }
 
     private void OnBreak(EntityUid uid, SubGridAntigravComponent component, BreakageEventArgs args)
     {
         Log.Warning("Antigrav broken: {Ent}", ToPrettyString(uid));
+        component.Broken = true;
+        Dirty(uid, component);
         SetEnabled((uid, component), false);
     }
 
@@ -118,18 +144,11 @@ public sealed class SubGridAntigravSystem : EntitySystem
 
     public void SetEnabled(Entity<SubGridAntigravComponent> ent, bool enabled, EntityUid? user = null)
     {
-        if (enabled && IsHostMovingUnderAntigrav(ent, out var hostSpd, out var hostAng))
+        // A moving host no longer blocks unlocking: host follow recaptures the pose relative to the host.
+        if (enabled && ent.Comp.Broken)
         {
-            Log.Info("Antigrav unlock blocked (host moving): {Ent} hostSpd={Spd:F2} hostAng={Ang:F3}",
-                ToPrettyString(ent), hostSpd, hostAng);
             if (user != null)
-            {
-                _popup.PopupEntity(
-                    Loc.GetString("subgrid-antigrav-host-moving-block"),
-                    ent,
-                    user.Value);
-            }
-
+                _popup.PopupEntity(Loc.GetString("subgrid-antigrav-broken"), ent, user.Value);
             return;
         }
 
@@ -200,6 +219,35 @@ public sealed class SubGridAntigravSystem : EntitySystem
         return true;
     }
 
+    /// <summary>Stop a pad dead (no core / broken core): drive off, kinematic, no velocity.</summary>
+    public void ParkGrid(EntityUid gridUid, SubGridComponent sub)
+    {
+        if (!sub.DriveEnabled)
+            return;
+
+        sub.DriveEnabled = false;
+        Dirty(gridUid, sub);
+        if (TryComp(gridUid, out ShuttleComponent? shuttle))
+            shuttle.Enabled = false;
+
+        if (TryComp(gridUid, out PhysicsComponent? body))
+        {
+            _physics.SetBodyType(gridUid, BodyType.Kinematic, body: body);
+            _physics.SetLinearVelocity(gridUid, Vector2.Zero, body: body);
+            _physics.SetAngularVelocity(gridUid, 0f, body: body);
+            _physics.SetFixedRotation(gridUid, true, body: body);
+        }
+
+        _movement.ApplyMode(gridUid, sub.EffectiveMode, false);
+        _hostFollow.RecaptureHostPose(gridUid, sub);
+    }
+
+    /// <summary>A core on this pad that is intact (not broken).</summary>
+    public bool HasWorkingCore(EntityUid subGridUid)
+    {
+        return TryFindAntigrav(subGridUid, out var core) && !core.Comp.Broken && !TerminatingOrDeleted(core);
+    }
+
     public bool IsHostMovingUnderAntigrav(Entity<SubGridAntigravComponent> ent, out float speed, out float angVel)
     {
         speed = 0f;
@@ -262,8 +310,17 @@ public sealed class SubGridAntigravSystem : EntitySystem
             return;
         }
 
+        // Arc platforms are placed by their train, never driven: keep them pilotable and kinematic.
+        if (HasComp<Content.Shared._CitadelStation.SubGrid.Arc.ArcHoverComponent>(gridUid))
+        {
+            EntityManager.System<Content.Server._CitadelStation.SubGrid.Arc.ArcTrainSystem>().PrepareArcPlatform(gridUid);
+            return;
+        }
+
         sub.DriveEnabled = ent.Comp.Enabled;
         sub.Mode = ent.Comp.Mode;
+        sub.Flying = ent.Comp.Flying && SubGridVehicleTypes.CanFly(ent.Comp.Mode);
+        sub.EffectiveMode = SubGridDriveController.GetEffectiveMode(sub);
         Dirty(gridUid, sub);
 
         if (!TryComp<ShuttleComponent>(gridUid, out var shuttle))
@@ -294,7 +351,7 @@ public sealed class SubGridAntigravSystem : EntitySystem
 
         Log.Info("Antigrav SyncToGrid done: antigrav={Ent} grid={Grid} drive={Drive} mode={Mode}",
             ToPrettyString(ent), ToPrettyString(gridUid), ent.Comp.Enabled, ent.Comp.Mode);
-        _movement.ApplyMode(gridUid, ent.Comp.Mode, ent.Comp.Enabled);
+        _movement.ApplyMode(gridUid, sub.EffectiveMode, ent.Comp.Enabled);
         _subGrids.RebuildBumper((gridUid, sub));
         _hostFollow.RecaptureHostPose(gridUid, sub);
     }

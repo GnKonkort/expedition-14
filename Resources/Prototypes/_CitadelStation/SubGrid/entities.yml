@@ -229,3 +229,42 @@
   - type: Fixtures
     fixtures: {}
   - type: SubGridPerimeter
+
+# Car wheel: anchored on an edge tile, sprite hangs half a tile off the outer side.
+# Base sprite is for the south side; the fabricator rotates it to the mounted side.
+- type: entity
+  id: SubGridWheel
+  name: vehicle wheel
+  description: A chunky wheel bolted to the edge of an antigrav pad.
+  components:
+  - type: Transform
+    anchored: true
+    noRot: false
+  - type: Sprite
+    sprite: _CitadelStation/SubGrid/wheel.rsi
+    noRot: false
+    drawdepth: FloorObjects
+    layers:
+    # Offset on the layer (not the sprite) so steering rotates the wheel around its own centre.
+    - state: wheel
+      offset: 0,-0.5
+      map: [ "enum.SubGridWheelLayers.Wheel" ]
+  - type: SubGridWheel
+
+# Tank track segment: decorative, spawned on every side-edge tile of a tank.
+- type: entity
+  id: SubGridTrack
+  name: tank track
+  description: A segment of tank track running along the hull.
+  categories: [ HideSpawnMenu ]
+  components:
+  - type: Transform
+    anchored: true
+    noRot: false
+  - type: Sprite
+    sprite: _CitadelStation/SubGrid/track.rsi
+    state: track
+    noRot: false
+    offset: 0,-0.55
+    drawdepth: FloorObjects
+  - type: SubGridTrack
