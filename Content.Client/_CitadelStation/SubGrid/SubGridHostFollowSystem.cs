@@ -1,6 +1,5 @@
 using System.Numerics;
 using Content.Shared.Mobs.Components;
-using Content.Shared.Movement.Components;
 using Content.Shared._CitadelStation.SubGrid.Components;
 using Content.Shared._CitadelStation.SubGrid.Systems;
 using Robust.Client.GameObjects;
@@ -31,6 +30,11 @@ public sealed class SubGridHostFollowSystem : SharedSubGridHostFollowSystem
 
         // After host transform lerp so the pad tracks the rendered host pose.
         UpdatesAfter.Add(typeof(TransformSystem));
+        UpdatesAfter.Add(typeof(Robust.Client.Physics.PhysicsSystem));
+        // The camera must read the rider's position after the pad has been put on the rendered host,
+        // otherwise view and world disagree by up to one tick of host motion (jitter / "teleports").
+        UpdatesBefore.Add(typeof(EyeSystem));
+        UpdatesBefore.Add(typeof(Content.Client.Eye.EyeLerpingSystem));
 
         SubscribeLocalEvent<SubGridComponent, UpdateIsPredictedEvent>(OnSubGridUpdatePredicted);
 
@@ -162,16 +166,11 @@ public sealed class SubGridHostFollowSystem : SharedSubGridHostFollowSystem
         if (_timing.ApplyingState)
             return;
 
-        EntityUid? aboardGrid = null;
         if (_players.LocalEntity is { } player)
         {
             var px = Transform(player);
-            if (px.GridUid is { } grid && HasComp<SubGridComponent>(grid))
-            {
-                aboardGrid = grid;
-                if (_predictedSubGrid != grid)
-                    RefreshSubGridPrediction();
-            }
+            if (px.GridUid is { } grid && HasComp<SubGridComponent>(grid) && _predictedSubGrid != grid)
+                RefreshSubGridPrediction();
         }
 
         // Pad pose from post-lerp host (small delta over the tick snap).
@@ -191,29 +190,8 @@ public sealed class SubGridHostFollowSystem : SharedSubGridHostFollowSystem
                 padXform.ActivelyLerping = false;
         }
 
-        // Rider transform lerp is what still jolts the camera after the pad itself looks stable.
-        if (aboardGrid != null &&
-            _players.LocalEntity is { } local &&
-            TryComp(aboardGrid.Value, out SubGridComponent? ride) &&
-            ride.HostPoseValid)
-        {
-            SuppressRiderLerp(local);
-        }
-    }
-
-    private void SuppressRiderLerp(EntityUid rider)
-    {
-        var xform = Transform(rider);
-        if (xform.ActivelyLerping)
-            xform.ActivelyLerping = false;
-
-        // Re-assert local pose without the client SetLocalPosition→ActivateLerp path.
-        TransformSystem.SetLocalPositionNoLerp(rider, xform.LocalPosition, xform);
-        TransformSystem.SetLocalRotationNoLerp(rider, xform.LocalRotation, xform);
-        xform.ActivelyLerping = false;
-
-        // Relative-move visual lerp on InputMover also wobbles the view on a moving pad.
-        if (TryComp(rider, out InputMoverComponent? mover))
-            mover.RelativeRotation = mover.TargetRelativeRotation;
+        // The rider's own transform lerp is left alone on purpose: it runs in pad-local space, so with
+        // the pad locked to host∘HostLocal it only smooths walking. Killing it every frame (as before)
+        // made the local player move in 30 Hz steps on the pad.
     }
 }

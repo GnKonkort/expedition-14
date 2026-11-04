@@ -40,6 +40,7 @@ public sealed class SharedSubGridTraversalGuardSystem : EntitySystem
     [Dependency] private readonly DamageableSystem _damageable = default!;
     [Dependency] private readonly INetManager _net = default!;
     [Dependency] private readonly IGameTiming _timing = default!;
+    [Dependency] private readonly EntityLookupSystem _lookup = default!;
 
     public static readonly TimeSpan FallStun = TimeSpan.FromSeconds(2);
     private const float FallDamage = 8f;
@@ -92,6 +93,68 @@ public sealed class SharedSubGridTraversalGuardSystem : EntitySystem
         {
             Evaluate(uid, xform);
         }
+
+        // Items are not predicted — the server alone keeps their parent stable.
+        if (_net.IsServer)
+            GuardLooseEntities();
+    }
+
+    private readonly HashSet<EntityUid> _frozenLoose = new();
+    private readonly HashSet<EntityUid> _frozenNow = new();
+    private readonly HashSet<EntityUid> _looseBuffer = new();
+
+    /// <summary>
+    /// A moving pad or host makes the engine re-run traversal for every loose entity in its AABB, and
+    /// where pad and host overlap it picks either grid at random — items on the pad got dropped onto the
+    /// host (left behind while it moves) and items on the host got scooped onto the pad. Freeze traversal
+    /// for loose entities over SubGrid floor; release it once they are off it (thrown off the edge etc.).
+    /// </summary>
+    private void GuardLooseEntities()
+    {
+        _frozenNow.Clear();
+
+        var subs = EntityQueryEnumerator<SubGridComponent, MapGridComponent, TransformComponent>();
+        while (subs.MoveNext(out var subUid, out _, out var grid, out var subXform))
+        {
+            if (subXform.MapID == MapId.Nullspace)
+                continue;
+
+            var worldAabb = _transform.GetWorldMatrix(subXform).TransformBox(grid.LocalAABB).Enlarged(0.5f);
+            _looseBuffer.Clear();
+            _lookup.GetEntitiesIntersecting(subXform.MapID, worldAabb, _looseBuffer,
+                LookupFlags.Dynamic | LookupFlags.Sundries | LookupFlags.Approximate);
+
+            foreach (var ent in _looseBuffer)
+            {
+                if (_frozenNow.Contains(ent) || _gridQuery.HasComp(ent) || HasComp<MobStateComponent>(ent))
+                    continue;
+
+                var xform = Transform(ent);
+                if (xform.Anchored || xform.MapUid is not { } map)
+                    continue;
+                if (xform.ParentUid != xform.GridUid && xform.ParentUid != map)
+                    continue;
+
+                if (!IsOverFloor(subUid, _transform.GetWorldPosition(xform), out _))
+                    continue;
+
+                _frozenNow.Add(ent);
+                if (xform.GridTraversal)
+                    xform.GridTraversal = false;
+            }
+        }
+
+        foreach (var ent in _frozenLoose)
+        {
+            if (_frozenNow.Contains(ent))
+                continue;
+
+            if (TryComp(ent, out TransformComponent? xform) && !xform.GridTraversal)
+                xform.GridTraversal = true;
+        }
+
+        _frozenLoose.Clear();
+        _frozenLoose.UnionWith(_frozenNow);
     }
 
     private void Evaluate(EntityUid uid, TransformComponent xform)

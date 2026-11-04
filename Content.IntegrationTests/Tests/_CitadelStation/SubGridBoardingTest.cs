@@ -100,4 +100,68 @@ public sealed class SubGridBoardingTest
 
         await pair.CleanReturnAsync();
     }
+
+    /// <summary>
+    /// A rider standing still on the pad must not be shoved around by the pad's own hull fixtures.
+    /// </summary>
+    [Test]
+    public async Task RiderNotPushedByOwnHull()
+    {
+        await using var pair = await PoolManager.GetServerClient();
+        var server = pair.Server;
+        var entMan = server.EntMan;
+        var mapSys = entMan.System<SharedMapSystem>();
+        var xformSys = entMan.System<SharedTransformSystem>();
+        var tileDefs = server.ResolveDependency<ITileDefinitionManager>();
+
+        var testMap = await pair.CreateTestMap();
+        var host = testMap.Grid.Owner;
+        EntityUid sub = default;
+        EntityUid mob = default;
+
+        await server.WaitPost(() =>
+        {
+            var plating = new Tile(tileDefs["Plating"].TileId);
+            for (var x = -3; x <= 5; x++)
+            for (var y = -3; y <= 3; y++)
+            {
+                mapSys.SetTile(host, testMap.Grid.Comp, new Vector2i(x, y), plating);
+            }
+
+            var gravity = entMan.EnsureComponent<GravityComponent>(host);
+            entMan.System<GravitySystem>().EnableGravity(host, gravity);
+
+            var subGrid = server.MapMan.CreateGridEntity(testMap.MapId);
+            sub = subGrid.Owner;
+            for (var x = 0; x <= 2; x++)
+            for (var y = 0; y <= 2; y++)
+            {
+                mapSys.SetTile(sub, subGrid.Comp, new Vector2i(x, y), plating);
+            }
+
+            entMan.AddComponent<SubGridComponent>(sub);
+            mob = entMan.SpawnEntity("MobHuman", new EntityCoordinates(sub, 1.3f, 1.6f));
+        });
+
+        await server.WaitRunTicks(5);
+
+        Vector2 start = default;
+        await server.WaitAssertion(() =>
+        {
+            Assert.That(entMan.GetComponent<TransformComponent>(mob).ParentUid, Is.EqualTo(sub));
+            start = entMan.GetComponent<TransformComponent>(mob).LocalPosition;
+        });
+
+        await server.WaitRunTicks(60);
+
+        await server.WaitAssertion(() =>
+        {
+            var xform = entMan.GetComponent<TransformComponent>(mob);
+            Assert.That(xform.ParentUid, Is.EqualTo(sub));
+            var drift = (xform.LocalPosition - start).Length();
+            Assert.That(drift, Is.LessThan(0.01f), $"Rider drifted {drift:F3} tiles while standing still on the pad.");
+        });
+
+        await pair.CleanReturnAsync();
+    }
 }
