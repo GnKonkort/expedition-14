@@ -1,3 +1,4 @@
+using System.Numerics;
 using Content.Shared.Mobs.Components;
 using Content.Shared.Movement.Components;
 using Content.Shared._CitadelStation.SubGrid.Components;
@@ -97,6 +98,63 @@ public sealed class SubGridHostFollowSystem : SharedSubGridHostFollowSystem
         xform.ActivelyLerping = false;
     }
 
+    /// <summary>
+    /// Interpolates HostLocal between the last two networked values over one tick, the same way
+    /// <see cref="TransformSystem"/> lerps ordinary entities. Without this the pad stepped once per
+    /// server tick while driving relative to its host.
+    /// </summary>
+    protected override void GetRenderLocalPose(EntityUid uid, SubGridComponent sub, out Vector2 localPos, out Angle localRot)
+    {
+        localPos = sub.HostLocalPosition;
+        localRot = sub.HostLocalRotation;
+
+        if (!_lerps.TryGetValue(uid, out var lerp) || lerp.Host != sub.HostGrid)
+        {
+            _lerps[uid] = new LocalPoseLerp
+            {
+                Host = sub.HostGrid,
+                PrevPos = localPos,
+                CurPos = localPos,
+                PrevRot = localRot,
+                CurRot = localRot,
+                Tick = _timing.CurTick,
+            };
+            return;
+        }
+
+        if (lerp.CurPos != localPos || !lerp.CurRot.EqualsApprox(localRot))
+        {
+            lerp.PrevPos = lerp.CurPos;
+            lerp.PrevRot = lerp.CurRot;
+            lerp.CurPos = localPos;
+            lerp.CurRot = localRot;
+            lerp.Tick = _timing.CurTick;
+        }
+
+        // Only lerp during the tick the new value arrived; teleports / host swaps snap.
+        if (lerp.Tick != _timing.CurTick ||
+            (lerp.CurPos - lerp.PrevPos).LengthSquared() > MaxLerpDistanceSquared)
+            return;
+
+        var step = (float) (_timing.TickRemainder.TotalSeconds / _timing.TickPeriod.TotalSeconds);
+        localPos = Vector2.Lerp(lerp.PrevPos, lerp.CurPos, step);
+        localRot = Angle.Lerp(lerp.PrevRot, lerp.CurRot, step);
+    }
+
+    private const float MaxLerpDistanceSquared = 4f;
+
+    private sealed class LocalPoseLerp
+    {
+        public EntityUid? Host;
+        public Vector2 PrevPos;
+        public Vector2 CurPos;
+        public Angle PrevRot;
+        public Angle CurRot;
+        public GameTick Tick;
+    }
+
+    private readonly Dictionary<EntityUid, LocalPoseLerp> _lerps = new();
+
     public override void FrameUpdate(float frameTime)
     {
         base.FrameUpdate(frameTime);
@@ -121,7 +179,10 @@ public sealed class SubGridHostFollowSystem : SharedSubGridHostFollowSystem
         while (query.MoveNext(out var uid, out var sub))
         {
             if (!sub.HostPoseValid || sub.HostGrid == null)
+            {
+                _lerps.Remove(uid);
                 continue;
+            }
 
             TrySnapToHost(uid, sub);
             // Network / prediction may re-arm lerp between frames — keep it off after snap.

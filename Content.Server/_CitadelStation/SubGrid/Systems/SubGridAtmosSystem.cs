@@ -12,8 +12,18 @@ using Robust.Shared.Timing;
 namespace Content.Server._CitadelStation.SubGrid.Systems;
 
 /// <summary>
-/// Proxies parent-grid atmosphere onto exposed SubGrid tiles.
-/// Sealed airtight interiors keep a normal simulated GridAtmosphere.
+/// SubGrid atmosphere coupling.
+/// <list type="bullet">
+/// <item><b>Sealed</b> tiles (not reachable from outside through non-airtight directions) are
+/// simulated by the SubGrid's own <see cref="GridAtmosphereComponent"/> exactly like a normal grid.</item>
+/// <item><b>Exposed</b> tiles share the <i>same</i> <see cref="GasMixture"/> instance as whatever is
+/// under their centre: the host grid tile (station / shuttle / planet surface), or the map atmosphere
+/// when nothing is there (space / planet air). Each tile resolves independently, so a pad half inside a
+/// station and half in space is half station air, half vacuum. Exposed tiles are isolated from the
+/// SubGrid's LINDA — the host grid simulates the shared air, including host airtight blockers.</item>
+/// </list>
+/// Transitions conserve gas: a sealed room that opens dumps its air into the host tiles underneath;
+/// a room that closes starts with a copy of the air that was there.
 /// </summary>
 public sealed class SubGridAtmosSystem : EntitySystem
 {
@@ -24,7 +34,12 @@ public sealed class SubGridAtmosSystem : EntitySystem
     [Dependency] private readonly IGameTiming _timing = default!;
     [Dependency] private readonly ITileDefinitionManager _tileDefs = default!;
 
-    private static readonly TimeSpan SyncInterval = TimeSpan.FromSeconds(0.25);
+    /// <summary>Full re-classification / shell refresh interval while nothing changes.</summary>
+    private static readonly TimeSpan SyncInterval = TimeSpan.FromSeconds(0.5);
+
+    /// <summary>Moles delta on a shared tile that we treat as "someone touched it" and excite the host.</summary>
+    private const float ExciteMolesDelta = 0.01f;
+
     private static readonly AtmosDirection[] Cardinals =
     {
         AtmosDirection.North,
@@ -33,162 +48,199 @@ public sealed class SubGridAtmosSystem : EntitySystem
         AtmosDirection.West,
     };
 
-    private TimeSpan _nextSync;
-    private readonly List<Entity<MapGridComponent>> _overlapGridsBuffer = new();
-    private readonly HashSet<Vector2i> _exposed = new();
+    private sealed class HostLink
+    {
+        public GridAtmosphereComponent? HostAtmos;
+        public TileAtmosphere? HostTile;
+        public float LastMoles;
+    }
+
+    private sealed class State
+    {
+        /// <summary>Exposed tiles whose <see cref="TileAtmosphere.Air"/> currently aliases host air.</summary>
+        public readonly Dictionary<Vector2i, HostLink> Exposed = new();
+        public bool Dirty = true;
+        public TimeSpan NextSync;
+        public Vector2 LastWorldPos;
+        public Angle LastWorldRot;
+        public bool HasPose;
+    }
+
+    private readonly Dictionary<EntityUid, State> _states = new();
+
+    private List<Entity<MapGridComponent>> _gridsBuffer = new();
+    private readonly List<Entity<MapGridComponent>> _candidates = new();
     private readonly HashSet<Vector2i> _floorTiles = new();
+    private readonly HashSet<Vector2i> _exposedNow = new();
     private readonly Queue<Vector2i> _flood = new();
-    private readonly HashSet<EntityUid> _dirtyNow = new();
+    private readonly List<Vector2i> _removeBuffer = new();
 
     public override void Initialize()
     {
         base.Initialize();
+
+        // Isolation must happen before LINDA runs each tick.
+        UpdatesBefore.Add(typeof(AtmosphereSystem));
+
         SubscribeLocalEvent<AirtightChanged>(OnAirtightChanged);
         SubscribeLocalEvent<TileChangedEvent>(OnTileChanged);
-        Log.Info("SubGridAtmosSystem initialized");
     }
 
     public void OnSubGridStartup(Entity<SubGridComponent> ent)
     {
-        EnsureComp<GridAtmosphereComponent>(ent);
-        Log.Debug("SubGrid atmos ensure GridAtmosphere on {Grid}", ToPrettyString(ent));
-        _dirtyNow.Add(ent);
+        var atmos = EnsureComp<GridAtmosphereComponent>(ent);
+        atmos.Simulated = true;
+        GetState(ent).Dirty = true;
+    }
+
+    /// <summary>Called by <see cref="SubGridSystem"/> (it owns the ComponentShutdown subscription).</summary>
+    public void OnSubGridShutdown(EntityUid uid)
+    {
+        _states.Remove(uid);
     }
 
     private void OnAirtightChanged(ref AirtightChanged ev)
     {
-        if (HasComp<SubGridComponent>(ev.Position.Grid))
-        {
-            Log.Debug("SubGrid airtight changed on {Grid} tile={Tile}",
-                ToPrettyString(ev.Position.Grid), ev.Position.Tile);
-            _dirtyNow.Add(ev.Position.Grid);
-        }
+        if (_states.TryGetValue(ev.Position.Grid, out var state))
+            state.Dirty = true;
     }
 
     private void OnTileChanged(ref TileChangedEvent args)
     {
-        var gridUid = args.Entity.Owner;
-        if (HasComp<SubGridComponent>(gridUid))
+        if (_states.TryGetValue(args.Entity.Owner, out var state))
+            state.Dirty = true;
+    }
+
+    private State GetState(EntityUid uid)
+    {
+        if (!_states.TryGetValue(uid, out var state))
         {
-            Log.Debug("SubGrid tile changed on {Grid}", ToPrettyString(gridUid));
-            _dirtyNow.Add(gridUid);
+            state = new State();
+            _states[uid] = state;
         }
+
+        return state;
     }
 
     public override void Update(float frameTime)
     {
         base.Update(frameTime);
 
-        if (_dirtyNow.Count > 0)
-        {
-            foreach (var uid in _dirtyNow)
-            {
-                if (TryComp<SubGridComponent>(uid, out var sub) &&
-                    TryComp(uid, out MapGridComponent? grid) &&
-                    TryComp(uid, out TransformComponent? xform) &&
-                    TryComp(uid, out GridAtmosphereComponent? atmos))
-                {
-                    SyncAtmos((uid, sub), grid, xform, atmos);
-                }
-            }
-
-            _dirtyNow.Clear();
-        }
-
-        if (_timing.CurTime < _nextSync)
-            return;
-
-        _nextSync = _timing.CurTime + SyncInterval;
-
+        var now = _timing.CurTime;
         var query = EntityQueryEnumerator<SubGridComponent, MapGridComponent, TransformComponent, GridAtmosphereComponent>();
         while (query.MoveNext(out var uid, out var sub, out var grid, out var xform, out var atmos))
         {
-            SyncAtmos((uid, sub), grid, xform, atmos);
+            if (xform.MapUid is not { } mapUid || xform.MapID == MapId.Nullspace)
+                continue;
+
+            var state = GetState(uid);
+
+            // Legacy builds toggled this off for open pads; sealed rooms need it on.
+            if (!atmos.Simulated)
+                atmos.Simulated = true;
+
+            var (worldPos, worldRot) = _transform.GetWorldPositionRotation(xform);
+            var moved = !state.HasPose
+                        || (worldPos - state.LastWorldPos).LengthSquared() > 0.0001f
+                        || Math.Abs((worldRot - state.LastWorldRot).Theta) > 0.0005;
+            var periodic = now >= state.NextSync;
+
+            if (state.Dirty || periodic)
+            {
+                Reclassify(uid, sub, grid, xform, atmos, mapUid, state);
+                state.Dirty = false;
+            }
+
+            if (moved || periodic)
+            {
+                RelinkExposed(uid, sub, grid, xform, atmos, mapUid, state);
+                state.LastWorldPos = worldPos;
+                state.LastWorldRot = worldRot;
+                state.HasPose = true;
+            }
+
+            if (periodic)
+            {
+                RefreshShells(uid, sub, grid, xform, mapUid, atmos);
+                state.NextSync = now + SyncInterval;
+            }
+
+            IsolateExposed(atmos, state);
         }
     }
 
-    private void SyncAtmos(
-        Entity<SubGridComponent> ent,
+    #region Classification
+
+    private void Reclassify(
+        EntityUid uid,
+        SubGridComponent sub,
         MapGridComponent grid,
         TransformComponent xform,
-        GridAtmosphereComponent atmos)
+        GridAtmosphereComponent atmos,
+        EntityUid mapUid,
+        State state)
     {
-        if (xform.MapUid == null || xform.MapID == MapId.Nullspace)
-            return;
+        CollectFloorTiles(uid, grid);
+        ComputeExposed(uid, grid, atmos);
 
-        CollectFloorTiles(ent, grid);
-        ComputeExposed(ent, grid, atmos);
+        // Exposed -> sealed (door closed / wall finished): room keeps a copy of the air that was there.
+        _removeBuffer.Clear();
+        foreach (var indices in state.Exposed.Keys)
+        {
+            if (!_exposedNow.Contains(indices))
+                _removeBuffer.Add(indices);
+        }
 
-        var proxied = 0;
-        var sealedCount = 0;
-        float sampleMoles = 0f;
-        float samplePressure = 0f;
-        var sampleSpace = false;
-        EntityUid? sampleParent = null;
+        foreach (var indices in _removeBuffer)
+        {
+            state.Exposed.Remove(indices);
+            if (!_floorTiles.Contains(indices) || !atmos.Tiles.TryGetValue(indices, out var tile))
+                continue;
 
+            MakeSealed(uid, grid, atmos, tile);
+        }
+
+        // Sealed -> exposed (door opened / hull breached): dump own air into whatever is underneath.
+        var candidatesReady = false;
+        foreach (var indices in _exposedNow)
+        {
+            if (state.Exposed.ContainsKey(indices))
+                continue;
+
+            if (!candidatesReady)
+            {
+                CollectCandidates(uid, sub, grid, xform);
+                candidatesReady = true;
+            }
+
+            var tile = GetOrCreateTile(uid, atmos, indices);
+            DetachFromMapTiles(atmos, tile);
+
+            var link = new HostLink();
+            var target = ResolveTarget(uid, grid, indices, mapUid, link, out var space);
+
+            if (tile.Air is { Immutable: false } own && !ReferenceEquals(own, target))
+                _atmos.Merge(target, own);
+
+            AliasTile(tile, target, space, link);
+            state.Exposed[indices] = link;
+            ExciteHost(link);
+        }
+
+        // Sealed tiles that inherited legacy proxy state need a real simulated mixture.
         foreach (var indices in _floorTiles)
         {
-            if (!_exposed.Contains(indices))
-            {
-                sealedCount++;
-                EnsureSealedTile(ent, atmos, indices);
+            if (_exposedNow.Contains(indices))
                 continue;
-            }
+            if (!atmos.Tiles.TryGetValue(indices, out var tile) || !tile.MapAtmosphere)
+                continue;
 
-            proxied++;
-            ApplyProxyTile(ent, grid, xform, atmos, indices, ref sampleMoles, ref samplePressure, ref sampleSpace, ref sampleParent);
+            DetachFromMapTiles(atmos, tile);
+            tile.Air = null;
+            tile.AirArchived = null;
+            tile.Space = false;
+            _atmos.InvalidateTile((uid, atmos), indices);
         }
-
-        // Open (fully proxied) pads: disable LINDA so edge tiles don't equalize into space with hissing.
-        // Sealed rooms still need simulation.
-        var wantSim = sealedCount > 0;
-        if (atmos.Simulated != wantSim)
-        {
-            Log.Info("SubGrid atmos Simulated {Old} -> {New} on {Grid} (sealed={Sealed} proxied={Proxy})",
-                atmos.Simulated, wantSim, ToPrettyString(ent), sealedCount, proxied);
-            atmos.Simulated = wantSim;
-        }
-
-        if (!wantSim)
-        {
-            // Kill residual pressure processing that causes space-leak hiss on proxy tiles.
-            atmos.ActiveTiles.Clear();
-            atmos.HighPressureDelta.Clear();
-            atmos.HotspotTiles.Clear();
-            foreach (var tile in atmos.MapTiles)
-            {
-                tile.PressureDifference = 0f;
-                tile.Excited = false;
-                tile.ExcitedGroup = null;
-            }
-        }
-        else
-        {
-            // Still quiet proxy tiles so they don't hiss against space shells.
-            foreach (var indices in _exposed)
-            {
-                if (!atmos.Tiles.TryGetValue(indices, out var tile))
-                    continue;
-
-                atmos.ActiveTiles.Remove(tile);
-                atmos.HighPressureDelta.Remove(tile);
-                tile.PressureDifference = 0f;
-                tile.Excited = false;
-                tile.ExcitedGroup = null;
-            }
-        }
-
-        Log.Debug(
-            "SubGrid atmos sync: {Grid} floors={Floors} proxied={Proxy} sealed={Sealed} simulated={Sim} sampleMoles={Moles:F2} samplePressure={Pressure:F1} sampleSpace={Space} parent={Parent}",
-            ToPrettyString(ent),
-            _floorTiles.Count,
-            proxied,
-            sealedCount,
-            atmos.Simulated,
-            sampleMoles,
-            samplePressure,
-            sampleSpace,
-            sampleParent == null ? "none" : ToPrettyString(sampleParent.Value));
     }
 
     private void CollectFloorTiles(EntityUid uid, MapGridComponent grid)
@@ -209,20 +261,20 @@ public sealed class SubGridAtmosSystem : EntitySystem
     }
 
     /// <summary>
-    /// Flood-fill from exterior seeds through non-airtight directions. Reached floor tiles are exposed (proxy).
+    /// Flood-fill from exterior seeds through non-airtight directions. Reached floor tiles are exposed.
     /// </summary>
     private void ComputeExposed(EntityUid uid, MapGridComponent grid, GridAtmosphereComponent atmos)
     {
-        _exposed.Clear();
+        _exposedNow.Clear();
         _flood.Clear();
 
         foreach (var indices in _floorTiles)
         {
-            if (!IsExteriorSeed(uid, grid, atmos, indices))
+            if (!IsExteriorSeed(uid, grid, indices))
                 continue;
 
             _flood.Enqueue(indices);
-            _exposed.Add(indices);
+            _exposedNow.Add(indices);
         }
 
         while (_flood.TryDequeue(out var current))
@@ -239,13 +291,13 @@ public sealed class SubGridAtmosSystem : EntitySystem
                 if (_atmos.IsTileAirBlocked(uid, neighbor, dir.GetOpposite(), grid))
                     continue;
 
-                if (_exposed.Add(neighbor))
+                if (_exposedNow.Add(neighbor))
                     _flood.Enqueue(neighbor);
             }
         }
     }
 
-    private bool IsExteriorSeed(EntityUid uid, MapGridComponent grid, GridAtmosphereComponent atmos, Vector2i indices)
+    private bool IsExteriorSeed(EntityUid uid, MapGridComponent grid, Vector2i indices)
     {
         foreach (var dir in Cardinals)
         {
@@ -255,165 +307,265 @@ public sealed class SubGridAtmosSystem : EntitySystem
             var neighbor = indices.Offset(dir);
             if (!_floorTiles.Contains(neighbor))
                 return true;
-
-            // Neighbor tile exists as floor but is NoGridTile atmos shell — treat as exterior.
-            if (atmos.Tiles.TryGetValue(neighbor, out var tile) && tile.NoGridTile)
-                return true;
         }
 
         return false;
     }
 
-    private void EnsureSealedTile(EntityUid uid, GridAtmosphereComponent atmos, Vector2i indices)
+    private void MakeSealed(EntityUid uid, MapGridComponent grid, GridAtmosphereComponent atmos, TileAtmosphere tile)
     {
-        if (!atmos.Tiles.TryGetValue(indices, out var tile))
-        {
-            // Need a real simulated tile; keep Simulated true when any sealed rooms exist.
-            tile = EnsureTileAtmosphere(uid, atmos, indices);
-            tile.MapAtmosphere = false;
-            tile.Air = new GasMixture(Atmospherics.CellVolume);
-            atmos.MapTiles.Remove(tile);
-            _atmos.InvalidateTile((uid, atmos), indices);
-            return;
-        }
+        var volume = Atmospherics.CellVolume * grid.TileSize;
+        var air = new GasMixture(volume) { Temperature = Atmospherics.T20C };
+        if (tile.Air != null)
+            _atmos.Merge(air, tile.Air);
 
-        if (!tile.MapAtmosphere)
-            return;
-
-        Log.Debug("SubGrid atmos sealed (own air): {Grid} tile={Tile}", ToPrettyString(uid), indices);
-        atmos.MapTiles.Remove(tile);
-        tile.MapAtmosphere = false;
-        tile.Air = null;
+        DetachFromMapTiles(atmos, tile);
+        tile.Air = air;
         tile.AirArchived = null;
         tile.ArchivedCycle = 0;
         tile.LastShare = 0f;
         tile.Space = false;
-        _atmos.InvalidateTile((uid, atmos), indices);
+
+        // Re-link adjacency with the rest of the sealed room and wake it up.
+        _atmos.InvalidateTile((uid, atmos), tile.GridIndices);
     }
 
-    private void ApplyProxyTile(
+    #endregion
+
+    #region Host coupling
+
+    private void RelinkExposed(
         EntityUid uid,
+        SubGridComponent sub,
         MapGridComponent grid,
         TransformComponent xform,
         GridAtmosphereComponent atmos,
-        Vector2i indices,
-        ref float sampleMoles,
-        ref float samplePressure,
-        ref bool sampleSpace,
-        ref EntityUid? sampleParent)
+        EntityUid mapUid,
+        State state)
     {
-        // InvalidateTile only builds TileAtmosphere while Simulated=true. Open pads set
-        // Simulated=false, so create entries ourselves or breathing stays vacuum forever.
-        var tile = EnsureTileAtmosphere(uid, atmos, indices);
-
-        var tileCenter = _map.GridTileToWorld(uid, grid, indices).Position;
-        if (!TryGetParentUnder(uid, xform.MapID, xform.MapUid, tileCenter, out var parentUid, out var parentGrid))
-        {
-            ApplyMixture(atmos, tile, GasMixture.SpaceGas, space: true);
-            sampleMoles = tile.Air?.TotalMoles ?? 0f;
-            samplePressure = tile.Air?.Pressure ?? 0f;
-            sampleSpace = true;
-            sampleParent = null;
-            Log.Debug("SubGrid atmos proxy tile {Tile} on {Grid}: no parent -> SpaceGas", indices, ToPrettyString(uid));
+        if (state.Exposed.Count == 0)
             return;
+
+        CollectCandidates(uid, sub, grid, xform);
+
+        _removeBuffer.Clear();
+        foreach (var (indices, link) in state.Exposed)
+        {
+            if (!atmos.Tiles.TryGetValue(indices, out var tile))
+            {
+                _removeBuffer.Add(indices);
+                continue;
+            }
+
+            var target = ResolveTarget(uid, grid, indices, mapUid, link, out var space);
+            if (ReferenceEquals(tile.Air, target) && tile.Space == space)
+                continue;
+
+            AliasTile(tile, target, space, link);
         }
 
-        var parentIndices = _map.WorldToTile(parentUid, parentGrid, tileCenter);
-        var mix = _atmos.GetTileMixture(parentUid, xform.MapUid, parentIndices) ?? GasMixture.SpaceGas;
-        var space = _atmos.IsTileSpace(parentUid, xform.MapUid, parentIndices);
-        ApplyMixture(atmos, tile, mix, space);
-
-        sampleMoles = tile.Air?.TotalMoles ?? 0f;
-        samplePressure = tile.Air?.Pressure ?? 0f;
-        sampleSpace = space;
-        sampleParent = parentUid;
+        foreach (var indices in _removeBuffer)
+        {
+            state.Exposed.Remove(indices);
+        }
     }
 
-    private static TileAtmosphere EnsureTileAtmosphere(EntityUid gridUid, GridAtmosphereComponent atmos, Vector2i indices)
+    /// <summary>
+    /// Every tick: keep exposed tiles out of SubGrid LINDA and forward any local change to the host.
+    /// </summary>
+    private void IsolateExposed(GridAtmosphereComponent atmos, State state)
+    {
+        foreach (var (indices, link) in state.Exposed)
+        {
+            if (!atmos.Tiles.TryGetValue(indices, out var tile))
+                continue;
+
+            var touched = tile.Excited;
+            if (tile.Air is { } air)
+            {
+                var moles = air.TotalMoles;
+                if (MathF.Abs(moles - link.LastMoles) > ExciteMolesDelta)
+                    touched = true;
+                link.LastMoles = moles;
+            }
+
+            if (touched)
+                ExciteHost(link);
+
+            _atmos.SubGridIsolateTile(atmos, tile);
+        }
+    }
+
+    /// <summary>
+    /// Map-shell tiles around the pad (<see cref="TileAtmosphere.NoGridTile"/>) default to the map
+    /// atmosphere. Point them at a snapshot of what is actually under them so any stray share
+    /// equalises toward the station instead of vacuum.
+    /// </summary>
+    private void RefreshShells(
+        EntityUid uid,
+        SubGridComponent sub,
+        MapGridComponent grid,
+        TransformComponent xform,
+        EntityUid mapUid,
+        GridAtmosphereComponent atmos)
+    {
+        CollectCandidates(uid, sub, grid, xform);
+
+        foreach (var tile in atmos.Tiles.Values)
+        {
+            if (!tile.NoGridTile || !tile.MapAtmosphere)
+                continue;
+
+            var target = ResolveTarget(uid, grid, tile.GridIndices, mapUid, null, out var space);
+            GasMixture snapshot;
+            if (target.Immutable)
+            {
+                snapshot = target;
+            }
+            else
+            {
+                snapshot = target.Clone();
+                snapshot.MarkImmutable();
+            }
+
+            tile.Air = snapshot;
+            tile.AirArchived = null;
+            tile.Space = space;
+        }
+    }
+
+    private void AliasTile(TileAtmosphere tile, GasMixture target, bool space, HostLink link)
+    {
+        tile.Air = target;
+        tile.AirArchived = null;
+        tile.ArchivedCycle = 0;
+        tile.LastShare = 0f;
+        tile.Space = space;
+        tile.Hotspot = new Hotspot();
+        link.LastMoles = target.TotalMoles;
+    }
+
+    private void ExciteHost(HostLink link)
+    {
+        if (link.HostAtmos != null && link.HostTile != null)
+            _atmos.SubGridExciteTile(link.HostAtmos, link.HostTile);
+    }
+
+    /// <summary>
+    /// Non-SubGrid grids overlapping the pad, current host first.
+    /// </summary>
+    private void CollectCandidates(EntityUid uid, SubGridComponent sub, MapGridComponent grid, TransformComponent xform)
+    {
+        _candidates.Clear();
+        _gridsBuffer.Clear();
+
+        var worldAabb = _transform.GetWorldMatrix(xform).TransformBox(grid.LocalAABB).Enlarged(1f);
+        _mapManager.FindGridsIntersecting(xform.MapID, worldAabb, ref _gridsBuffer);
+
+        foreach (var other in _gridsBuffer)
+        {
+            if (other.Owner == uid || HasComp<SubGridComponent>(other.Owner))
+                continue;
+
+            if (other.Owner == sub.HostGrid)
+                _candidates.Insert(0, other);
+            else
+                _candidates.Add(other);
+        }
+    }
+
+    /// <summary>
+    /// The mixture that a SubGrid tile at <paramref name="indices"/> is physically inside of:
+    /// the first host grid with a real tile under it, otherwise the map atmosphere.
+    /// </summary>
+    private GasMixture ResolveTarget(
+        EntityUid uid,
+        MapGridComponent grid,
+        Vector2i indices,
+        EntityUid mapUid,
+        HostLink? link,
+        out bool space)
+    {
+        if (link != null)
+        {
+            link.HostAtmos = null;
+            link.HostTile = null;
+        }
+
+        var worldPos = _map.GridTileToWorldPos(uid, grid, indices);
+
+        foreach (var (hostUid, hostGrid) in _candidates)
+        {
+            var hostIndices = _map.WorldToTile(hostUid, hostGrid, worldPos);
+            if (!_map.TryGetTileRef(hostUid, hostGrid, hostIndices, out var hostRef) || hostRef.Tile.IsEmpty)
+                continue;
+
+            if (!TryComp(hostUid, out GridAtmosphereComponent? hostAtmos))
+                break; // Real floor but no atmos on that grid — fall through to map air.
+
+            if (!hostAtmos.Tiles.TryGetValue(hostIndices, out var hostTile))
+                break;
+
+            // Tile under a wall has no air of its own — borrow an open neighbour's.
+            if (hostTile.Air == null)
+            {
+                hostTile = null;
+                foreach (var dir in Cardinals)
+                {
+                    if (hostAtmos.Tiles.TryGetValue(hostIndices.Offset(dir), out var adj) &&
+                        adj.Air != null && !adj.NoGridTile)
+                    {
+                        hostTile = adj;
+                        break;
+                    }
+                }
+
+                if (hostTile == null)
+                    break;
+            }
+
+            if (link != null)
+            {
+                link.HostAtmos = hostAtmos;
+                link.HostTile = hostTile;
+            }
+
+            space = hostTile.Space;
+            return hostTile.Air!;
+        }
+
+        if (TryComp(mapUid, out MapAtmosphereComponent? mapAtmos))
+        {
+            space = mapAtmos.Space;
+            return mapAtmos.Mixture;
+        }
+
+        space = true;
+        return GasMixture.SpaceGas;
+    }
+
+    #endregion
+
+    private static TileAtmosphere GetOrCreateTile(EntityUid gridUid, GridAtmosphereComponent atmos, Vector2i indices)
     {
         if (atmos.Tiles.TryGetValue(indices, out var existing))
             return existing;
 
-        var tile = new TileAtmosphere(
-            gridUid,
-            indices,
-            new GasMixture(Atmospherics.CellVolume),
-            immutable: true);
+        var tile = new TileAtmosphere(gridUid, indices, new GasMixture(Atmospherics.CellVolume));
         atmos.Tiles[indices] = tile;
         return tile;
     }
 
-    private void ApplyMixture(GridAtmosphereComponent atmos, TileAtmosphere tile, GasMixture source, bool space)
+    /// <summary>
+    /// Floor tiles must never sit in <see cref="GridAtmosphereComponent.MapTiles"/>: the engine resets those
+    /// to the map default and asserts their air is immutable.
+    /// </summary>
+    private static void DetachFromMapTiles(GridAtmosphereComponent atmos, TileAtmosphere tile)
     {
-        GasMixture air;
-        if (source.Immutable)
-        {
-            air = source;
-        }
-        else
-        {
-            air = source.Clone();
-            air.MarkImmutable();
-        }
+        if (!tile.MapAtmosphere)
+            return;
 
-        var wasMap = tile.MapAtmosphere;
-        tile.Air = air;
-        tile.AirArchived = air.Clone();
-        tile.Space = space;
-        tile.MapAtmosphere = true;
-        atmos.MapTiles.Add(tile);
-
-        if (!wasMap)
-        {
-            Log.Debug("SubGrid atmos proxy enabled: grid={Grid} tile={Tile} space={Space}",
-                ToPrettyString(tile.GridIndex), tile.GridIndices, space);
-        }
-    }
-
-    private bool TryGetParentUnder(
-        EntityUid self,
-        MapId mapId,
-        EntityUid? mapUid,
-        Vector2 worldPos,
-        out EntityUid parentUid,
-        out MapGridComponent parentGrid)
-    {
-        parentUid = default;
-        parentGrid = default!;
-
-        // Tile-sized query — tiny boxes miss station grids when pad AABB barely overlaps.
-        var box = Box2.CenteredAround(worldPos, new Vector2(0.9f, 0.9f));
-        var grids = _overlapGridsBuffer;
-        grids.Clear();
-        _mapManager.FindGridsIntersecting(mapId, box, ref grids);
-
-        EntityUid? best = null;
-        MapGridComponent? bestGrid = null;
-        var bestArea = float.MaxValue;
-
-        foreach (var other in grids)
-        {
-            if (other.Owner == self)
-                continue;
-
-            if (HasComp<SubGridComponent>(other.Owner))
-                continue;
-
-            // Prefer the smallest overlapping non-sub grid (station piece underfoot).
-            var area = MathF.Max(0.01f, other.Comp.LocalAABB.Width * other.Comp.LocalAABB.Height);
-            if (best != null && area >= bestArea)
-                continue;
-
-            best = other.Owner;
-            bestGrid = other.Comp;
-            bestArea = area;
-        }
-
-        if (best == null || bestGrid == null)
-            return false;
-
-        parentUid = best.Value;
-        parentGrid = bestGrid;
-        return true;
+        tile.MapAtmosphere = false;
+        atmos.MapTiles.Remove(tile);
     }
 }

@@ -8,7 +8,7 @@ namespace Content.Shared._CitadelStation.SubGrid.Components;
 /// Marks a MapGrid as a vehicle sub-grid: phases through other MapGrid hulls
 /// and uses bumper fixtures against walls/objects.
 /// </summary>
-[RegisterComponent, NetworkedComponent, AutoGenerateComponentState(true)]
+[RegisterComponent, NetworkedComponent, AutoGenerateComponentState(true, fieldDeltas: true)]
 public sealed partial class SubGridComponent : Component
 {
     public const string BumperFixtureId = "subgrid_bumper";

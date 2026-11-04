@@ -86,6 +86,7 @@ public sealed class SubGridSystem : EntitySystem
     private void OnShutdown(Entity<SubGridComponent> ent, ref ComponentShutdown args)
     {
         Log.Info("SubGrid shutdown: {Grid}", ToPrettyString(ent));
+        _atmos.OnSubGridShutdown(ent);
         if (TryComp<FixturesComponent>(ent, out var fixtures))
         {
             if (fixtures.Fixtures.ContainsKey(SubGridComponent.BumperFixtureId))
@@ -143,6 +144,10 @@ public sealed class SubGridSystem : EntitySystem
 
     private void OnAccessShutdown(EntityUid uid, SubGridAccessComponent comp, ref ComponentShutdown args)
     {
+        // Pad itself is being deleted: nothing to re-fence (spawning a barrier on a terminating grid errors).
+        if (comp.OwnerGrid != default && TerminatingOrDeleted(comp.OwnerGrid))
+            return;
+
         if (comp.OwnerGrid != default && Exists(comp.OwnerGrid))
             UnregisterBoardingTile(comp.OwnerGrid, comp.Tile, except: uid);
 

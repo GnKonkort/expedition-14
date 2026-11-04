@@ -23,6 +23,9 @@ public abstract class SharedSubGridHostFollowSystem : VirtualController
     [Dependency] protected readonly SharedJointSystem Joints = default!;
     [Dependency] protected readonly IMapManager MapManager = default!;
     [Dependency] private readonly INetManager _net = default!;
+    [Dependency] protected readonly SharedMapSystem Map = default!;
+
+    private readonly List<Vector2> _tileCentres = new();
 
     /// <summary>Pulls relative thruster velocity back toward the host (world damping is disabled while attached).</summary>
     protected const float RelativeDamping = 0.4f;
@@ -175,8 +178,19 @@ public abstract class SharedSubGridHostFollowSystem : VirtualController
         if (xform.MapID == MapId.Nullspace)
             return false;
 
-        ApplyAttachment(uid, sub, body, xform, host);
+        GetRenderLocalPose(uid, sub, out var localPos, out var localRot);
+        ApplyAttachment(uid, sub, body, xform, host, localPos, localRot);
         return true;
+    }
+
+    /// <summary>
+    /// Host-local pose used for rendering. Client overrides this to interpolate between the last two
+    /// networked values so relative driving is as smooth as normal transform lerp.
+    /// </summary>
+    protected virtual void GetRenderLocalPose(EntityUid uid, SubGridComponent sub, out Vector2 localPos, out Angle localRot)
+    {
+        localPos = sub.HostLocalPosition;
+        localRot = sub.HostLocalRotation;
     }
 
     private void FollowHost(
@@ -224,8 +238,20 @@ public abstract class SharedSubGridHostFollowSystem : VirtualController
         sub.HostGrid = host;
         OnHostFollowTick(uid, sub, host);
 
+        // Only the ride pose changes per tick — send just those fields, not the whole
+        // component (BoardingTiles etc.) every tick.
         if (sub.DriveEnabled)
-            Dirty(uid, sub);
+            DirtyRidePose(uid, sub);
+    }
+
+    /// <summary>Network the per-tick ride fields as a field delta.</summary>
+    public void DirtyRidePose(EntityUid uid, SubGridComponent sub)
+    {
+        DirtyFields(uid, sub, null,
+            nameof(SubGridComponent.HostLocalPosition),
+            nameof(SubGridComponent.HostLocalRotation),
+            nameof(SubGridComponent.RelativeLinearVelocity),
+            nameof(SubGridComponent.RelativeAngularVelocity));
     }
 
     private void EnsureRideBodyType(EntityUid uid, SubGridComponent sub, PhysicsComponent body)
@@ -349,11 +375,23 @@ public abstract class SharedSubGridHostFollowSystem : VirtualController
         TransformComponent xform,
         EntityUid host)
     {
+        ApplyAttachment(uid, sub, body, xform, host, sub.HostLocalPosition, sub.HostLocalRotation);
+    }
+
+    protected void ApplyAttachment(
+        EntityUid uid,
+        SubGridComponent sub,
+        PhysicsComponent body,
+        TransformComponent xform,
+        EntityUid host,
+        Vector2 localPosition,
+        Angle localRotation)
+    {
         var hostXform = Transform(host);
         var (hostPos, hostRot) = TransformSystem.GetWorldPositionRotation(hostXform);
 
-        var worldPos = hostPos + hostRot.RotateVec(sub.HostLocalPosition);
-        var worldRot = hostRot + sub.HostLocalRotation;
+        var worldPos = hostPos + hostRot.RotateVec(localPosition);
+        var worldRot = hostRot + localRotation;
 
         // Prefer NoLerp setters: client SetLocalPositionRotation activates transform lerp and fights snaps.
         if (xform.MapUid is { } mapUid && xform.ParentUid == mapUid)
@@ -465,14 +503,32 @@ public abstract class SharedSubGridHostFollowSystem : VirtualController
         if (mapId == MapId.Nullspace)
             return false;
 
-        var worldAabb = TransformSystem.GetWorldMatrix(selfXform).TransformBox(selfGrid.LocalAABB);
+        var worldMatrix = TransformSystem.GetWorldMatrix(selfXform);
+        var worldAabb = worldMatrix.TransformBox(selfGrid.LocalAABB);
         var box = worldAabb.Enlarged(0.25f);
 
         _gridsBuffer.Clear();
         MapManager.FindGridsIntersecting(mapId, box, ref _gridsBuffer);
 
+        // Collect pad tile centres once (world space).
+        _tileCentres.Clear();
+        var tileSize = selfGrid.TileSize;
+        var tiles = Map.GetAllTilesEnumerator(self, selfGrid);
+        while (tiles.MoveNext(out var tileRef))
+        {
+            if (tileRef is not { } t || t.Tile.IsEmpty)
+                continue;
+
+            var local = new Vector2((t.GridIndices.X + 0.5f) * tileSize, (t.GridIndices.Y + 0.5f) * tileSize);
+            _tileCentres.Add(Vector2.Transform(local, worldMatrix));
+        }
+
+        // Pick the grid that actually has floor under most of the pad (AABB overlap alone let a
+        // docked shuttle's bounding box "steal" a pad sitting on the station).
+        var current = TryComp(self, out SubGridComponent? sub) ? sub.HostGrid : null;
         EntityUid? best = null;
-        var bestArea = float.MaxValue;
+        var bestCount = 0;
+        var currentCount = 0;
 
         foreach (var other in _gridsBuffer)
         {
@@ -481,18 +537,31 @@ public abstract class SharedSubGridHostFollowSystem : VirtualController
             if (HasComp<SubGridComponent>(other.Owner))
                 continue;
 
-            var area = MathF.Max(0.01f, other.Comp.LocalAABB.Width * other.Comp.LocalAABB.Height);
-            if (best != null && area >= bestArea)
-                continue;
+            var count = 0;
+            foreach (var centre in _tileCentres)
+            {
+                var indices = Map.WorldToTile(other.Owner, other.Comp, centre);
+                if (Map.TryGetTileRef(other.Owner, other.Comp, indices, out var hostTile) && !hostTile.Tile.IsEmpty)
+                    count++;
+            }
 
-            best = other.Owner;
-            bestArea = area;
+            if (other.Owner == current)
+                currentCount = count;
+
+            if (count > bestCount)
+            {
+                best = other.Owner;
+                bestCount = count;
+            }
         }
 
-        if (best == null)
+        if (best == null || bestCount == 0)
             return false;
 
-        host = best.Value;
+        // Hysteresis: stay on the current host until another grid covers strictly more of the pad.
+        host = current != null && currentCount > 0 && currentCount >= bestCount
+            ? current.Value
+            : best.Value;
         return true;
     }
 }

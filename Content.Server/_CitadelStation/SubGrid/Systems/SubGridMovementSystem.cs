@@ -12,6 +12,7 @@ using Content.Shared.Tag;
 using Robust.Shared.Map;
 using Robust.Shared.Map.Components;
 using Robust.Shared.Physics;
+using Robust.Shared.Physics.Collision.Shapes;
 using Robust.Shared.Physics.Components;
 using Robust.Shared.Physics.Events;
 using Robust.Shared.Physics.Systems;
@@ -47,6 +48,7 @@ public sealed class SubGridMovementSystem : EntitySystem
     private readonly Dictionary<EntityUid, TimeSpan> _lastArcSpark = new();
     private readonly Dictionary<EntityUid, bool> _lastArcNearRail = new();
     private readonly List<Box2> _floorBoxes = new();
+    private readonly Vector2[] _polyBuffer = new Vector2[16];
     private TimeSpan _nextWallLog;
     private int _wallHitsSinceLog;
     private EntityQuery<MapGridComponent> _gridQuery;
@@ -221,38 +223,38 @@ public sealed class SubGridMovementSystem : EntitySystem
                 if (otherXform.GridUid == uid || otherXform.ParentUid == uid)
                     continue;
 
-                if (!_tags.HasTag(other, WallTag) && !_tags.HasTag(other, WindowTag))
+                if (!IsHullBlocker(other, otherXform))
                     continue;
 
                 if (!_fixturesQuery.TryGetComponent(other, out var fixtures))
                     continue;
 
+                // Oriented resolve: blocker fixture polygons → SubGrid local, SAT MTV vs each floor
+                // tile, rotate back. Using the real polygon (not its world AABB) keeps a rotated
+                // pad from being stopped early by an inflated box.
                 var otherXformPhys = _physics.GetRelativePhysicsTransform((other, otherXform), otherXform.MapUid.Value);
-                var otherAabb = Box2.Empty;
-                var hasOther = false;
+                var mtvLocal = Vector2.Zero;
                 foreach (var fix in fixtures.Fixtures.Values)
                 {
                     if (!fix.Hard)
                         continue;
                     if ((fix.CollisionLayer & (int) CollisionGroup.Impassable) == 0)
                         continue;
-                    var box = fix.Shape.ComputeAABB(otherXformPhys, 0);
-                    otherAabb = hasOther ? otherAabb.Union(box) : box;
-                    hasOther = true;
-                }
 
-                if (!hasOther || !ourWorldAabb.Intersects(otherAabb))
-                    continue;
-
-                // Oriented resolve: wall AABB → SubGrid local, MTV vs each floor tile, rotate back.
-                var wallLocal = invMat.TransformBox(otherAabb);
-                var mtvLocal = Vector2.Zero;
-                foreach (var floor in _floorBoxes)
-                {
-                    if (!TryAabbMtv(floor, wallLocal, out var tileMtv))
+                    var worldBox = fix.Shape.ComputeAABB(otherXformPhys, 0);
+                    if (!ourWorldAabb.Intersects(worldBox))
                         continue;
-                    if (tileMtv.LengthSquared() > mtvLocal.LengthSquared())
-                        mtvLocal = tileMtv;
+
+                    var count = GetLocalPolygon(fix.Shape, otherXformPhys, worldBox, invMat, _polyBuffer);
+                    var poly = new ReadOnlySpan<Vector2>(_polyBuffer, 0, count);
+
+                    foreach (var floor in _floorBoxes)
+                    {
+                        if (!TryPolygonMtv(floor, poly, out var tileMtv))
+                            continue;
+                        if (tileMtv.LengthSquared() > mtvLocal.LengthSquared())
+                            mtvLocal = tileMtv;
+                    }
                 }
 
                 if (mtvLocal.LengthSquared() <= 0.0001f)
@@ -263,10 +265,7 @@ public sealed class SubGridMovementSystem : EntitySystem
                     separation = mtv;
 
                 var n = mtv.LengthSquared() > 0.0001f ? mtv.Normalized() : Vector2.UnitX;
-                var vel = body.LinearVelocity;
-                var into = Vector2.Dot(vel, -n);
-                if (into > 0f)
-                    _physics.SetLinearVelocity(uid, vel + n * into, body: body);
+                KillInboundVelocity(uid, sub, body, n);
                 hit = true;
             }
 
@@ -280,12 +279,17 @@ public sealed class SubGridMovementSystem : EntitySystem
             _transform.SetWorldPosition(uid, pos + separation);
             totalSeparation += separation;
 
-            var velAfter = body.LinearVelocity;
-            var nSep = separation.Normalized();
-            var intoSep = Vector2.Dot(velAfter, -nSep);
-            if (intoSep > 0f)
-                _physics.SetLinearVelocity(uid, velAfter + nSep * intoSep, body: body);
+            KillInboundVelocity(uid, sub, body, separation.Normalized());
             hit = true;
+        }
+
+        // Grinding a corner while yawing re-embeds the pad every tick — stop the spin on contact.
+        if (hit)
+        {
+            if (MathF.Abs(sub.RelativeAngularVelocity) > 0f)
+                sub.RelativeAngularVelocity = 0f;
+            if (sub.HostGrid == null && MathF.Abs(body.AngularVelocity) > 0f)
+                _physics.SetAngularVelocity(uid, 0f, body: body);
         }
 
         if (hit && totalSeparation.LengthSquared() > 0.0001f)
@@ -327,30 +331,175 @@ public sealed class SubGridMovementSystem : EntitySystem
         }
     }
 
-    /// <summary>MTV to move <paramref name="a"/> out of <paramref name="b"/> (AABB, axis-aligned).</summary>
-    private static bool TryAabbMtv(Box2 a, Box2 b, out Vector2 mtv)
+    /// <summary>
+    /// Static, anchored things the pad hull must not pass through: walls, windows, and anything else
+    /// with a hard Impassable fixture (closed airlocks, blast doors, firelocks, shutters…).
+    /// Open doors drop their hard fixture and are ignored automatically.
+    /// </summary>
+    private bool IsHullBlocker(EntityUid other, TransformComponent otherXform)
+    {
+        if (_tags.HasTag(other, WallTag) || _tags.HasTag(other, WindowTag))
+            return true;
+
+        if (!otherXform.Anchored)
+            return false;
+
+        // Our own stairs can drift onto the host while it moves — never block on them.
+        if (HasComp<SubGridAccessComponent>(other))
+            return false;
+
+        if (HasComp<MobStateComponent>(other))
+            return false;
+
+        if (!TryComp(other, out PhysicsComponent? otherBody) || !otherBody.CanCollide || !otherBody.Hard)
+            return false;
+
+        return (otherBody.CollisionLayer & (int) CollisionGroup.Impassable) != 0;
+    }
+
+    /// <summary>
+    /// Writes the fixture outline in SubGrid-local space into <paramref name="buffer"/>; returns vertex count.
+    /// Polygons use their real vertices, everything else falls back to the world AABB corners.
+    /// </summary>
+    private static int GetLocalPolygon(
+        IPhysShape shape,
+        Robust.Shared.Physics.Transform xf,
+        Box2 worldBox,
+        Matrix3x2 invMat,
+        Vector2[] buffer)
+    {
+        switch (shape)
+        {
+            case PolygonShape poly when poly.VertexCount >= 3 && poly.VertexCount <= buffer.Length:
+                for (var i = 0; i < poly.VertexCount; i++)
+                {
+                    var world = Robust.Shared.Physics.Transform.Mul(xf, poly.Vertices[i]);
+                    buffer[i] = Vector2.Transform(world, invMat);
+                }
+                return poly.VertexCount;
+
+            case PhysShapeAabb aabb:
+            {
+                var b = aabb.LocalBounds;
+                buffer[0] = Vector2.Transform(Robust.Shared.Physics.Transform.Mul(xf, b.BottomLeft), invMat);
+                buffer[1] = Vector2.Transform(Robust.Shared.Physics.Transform.Mul(xf, b.BottomRight), invMat);
+                buffer[2] = Vector2.Transform(Robust.Shared.Physics.Transform.Mul(xf, b.TopRight), invMat);
+                buffer[3] = Vector2.Transform(Robust.Shared.Physics.Transform.Mul(xf, b.TopLeft), invMat);
+                return 4;
+            }
+
+            default:
+                buffer[0] = Vector2.Transform(worldBox.BottomLeft, invMat);
+                buffer[1] = Vector2.Transform(worldBox.BottomRight, invMat);
+                buffer[2] = Vector2.Transform(worldBox.TopRight, invMat);
+                buffer[3] = Vector2.Transform(worldBox.TopLeft, invMat);
+                return 4;
+        }
+    }
+
+    /// <summary>
+    /// Separating-axis MTV that pushes axis-aligned <paramref name="box"/> out of convex <paramref name="poly"/>.
+    /// Axes: box X/Y plus every polygon edge normal.
+    /// </summary>
+    private static bool TryPolygonMtv(Box2 box, ReadOnlySpan<Vector2> poly, out Vector2 mtv)
     {
         mtv = Vector2.Zero;
-        if (!a.Intersects(b))
+        if (poly.Length < 3)
             return false;
 
-        var overlapX = MathF.Min(a.Right, b.Right) - MathF.Max(a.Left, b.Left);
-        var overlapY = MathF.Min(a.Top, b.Top) - MathF.Max(a.Bottom, b.Bottom);
-        if (overlapX <= 0f || overlapY <= 0f)
+        var boxCenter = box.Center;
+        var polyCenter = Vector2.Zero;
+        foreach (var v in poly)
+        {
+            polyCenter += v;
+        }
+        polyCenter /= poly.Length;
+
+        var bestOverlap = float.MaxValue;
+        var bestAxis = Vector2.Zero;
+
+        if (!TestAxis(Vector2.UnitX, box, poly, boxCenter, polyCenter, ref bestOverlap, ref bestAxis) ||
+            !TestAxis(Vector2.UnitY, box, poly, boxCenter, polyCenter, ref bestOverlap, ref bestAxis))
             return false;
 
-        if (overlapX < overlapY)
+        for (var i = 0; i < poly.Length; i++)
         {
-            var sign = a.Center.X < b.Center.X ? -1f : 1f;
-            mtv = new Vector2(sign * overlapX, 0f);
-        }
-        else
-        {
-            var sign = a.Center.Y < b.Center.Y ? -1f : 1f;
-            mtv = new Vector2(0f, sign * overlapY);
+            var edge = poly[(i + 1) % poly.Length] - poly[i];
+            if (edge.LengthSquared() < 1e-8f)
+                continue;
+
+            var axis = Vector2.Normalize(new Vector2(-edge.Y, edge.X));
+            if (!TestAxis(axis, box, poly, boxCenter, polyCenter, ref bestOverlap, ref bestAxis))
+                return false;
         }
 
-        return mtv.LengthSquared() > 0.0001f;
+        if (bestOverlap <= 0.0001f)
+            return false;
+
+        mtv = bestAxis * bestOverlap;
+        return true;
+    }
+
+    private static bool TestAxis(
+        Vector2 axis,
+        Box2 box,
+        ReadOnlySpan<Vector2> poly,
+        Vector2 boxCenter,
+        Vector2 polyCenter,
+        ref float bestOverlap,
+        ref Vector2 bestAxis)
+    {
+        // Box projection: centre ± half extents on the axis.
+        var half = box.Size / 2f;
+        var boxRadius = half.X * MathF.Abs(axis.X) + half.Y * MathF.Abs(axis.Y);
+        var boxProj = Vector2.Dot(boxCenter, axis);
+        var boxMin = boxProj - boxRadius;
+        var boxMax = boxProj + boxRadius;
+
+        var polyMin = float.MaxValue;
+        var polyMax = float.MinValue;
+        foreach (var v in poly)
+        {
+            var p = Vector2.Dot(v, axis);
+            polyMin = MathF.Min(polyMin, p);
+            polyMax = MathF.Max(polyMax, p);
+        }
+
+        var overlap = MathF.Min(boxMax, polyMax) - MathF.Max(boxMin, polyMin);
+        if (overlap <= 0f)
+            return false;
+
+        if (overlap < bestOverlap)
+        {
+            bestOverlap = overlap;
+            // Point from the blocker towards the box so the MTV pushes the pad out.
+            bestAxis = Vector2.Dot(boxCenter - polyCenter, axis) >= 0f ? axis : -axis;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Removes the into-wall component from both the world velocity and — while riding a host — the
+    /// host-relative velocity that host follow integrates. Without the latter, thrusters kept piling
+    /// relative velocity into the wall and the pad shot off when sliding past the edge.
+    /// </summary>
+    private void KillInboundVelocity(EntityUid uid, SubGridComponent sub, PhysicsComponent body, Vector2 normal)
+    {
+        var vel = body.LinearVelocity;
+        var into = Vector2.Dot(vel, -normal);
+        if (into > 0f)
+            _physics.SetLinearVelocity(uid, vel + normal * into, body: body);
+
+        if (sub.HostGrid is not { } host || Deleted(host))
+            return;
+
+        var hostRot = _transform.GetWorldRotation(host);
+        var localNormal = (-hostRot).RotateVec(normal);
+        var rel = sub.RelativeLinearVelocity;
+        var relInto = Vector2.Dot(rel, -localNormal);
+        if (relInto > 0f)
+            sub.RelativeLinearVelocity = rel + localNormal * relInto;
     }
 
     /// <summary>
@@ -366,8 +515,7 @@ public sealed class SubGridMovementSystem : EntitySystem
         var (subPos, subRot) = _transform.GetWorldPositionRotation(uid);
         sub.HostLocalPosition = (-hostRot).RotateVec(subPos - hostPos);
         sub.HostLocalRotation = subRot - hostRot;
-        Dirty(uid, sub);
-        _hostFollow.RefreshHostWeldAnchors(uid, sub);
+        _hostFollow.DirtyRidePose(uid, sub);
     }
 
     private void OnTileFriction(Entity<SubGridComponent> ent, ref TileFrictionEvent args)
