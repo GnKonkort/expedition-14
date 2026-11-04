@@ -1,3 +1,4 @@
+using Content.Shared._CitadelStation.SubGrid.Components; // CitadelStation
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Content.Server.Shuttles.Components;
@@ -316,6 +317,8 @@ public sealed class MoverController : SharedMoverController
                 continue;
 
             var shuttleNorthAngle = _xformSystem.GetWorldRotation(shuttleUid, xformQuery);
+            // CitadelStation: a SubGrid riding a host brakes / caps speed in the host's frame, not the world's.
+            var (refLinearVel, refAngularVel) = GetPilotReferenceVelocity(shuttleUid, body);
 
             // Collate movement linear and angular inputs together
             var linearInput = Vector2.Zero;
@@ -357,13 +360,13 @@ public sealed class MoverController : SharedMoverController
             // Handle shuttle movement
             if (brakeInput > 0f)
             {
-                if (body.LinearVelocity.Length() > 0f)
+                if (refLinearVel.Length() > 0f)
                 {
                     // Minimum brake velocity for a direction to show its thrust appearance.
                     const float appearanceThreshold = 0.1f;
 
                     // Get velocity relative to the shuttle so we know which thrusters to fire
-                    var shuttleVelocity = (-shuttleNorthAngle).RotateVec(body.LinearVelocity);
+                    var shuttleVelocity = (-shuttleNorthAngle).RotateVec(refLinearVel);
                     var force = Vector2.Zero;
 
                     if (shuttleVelocity.X < 0f)
@@ -411,7 +414,7 @@ public sealed class MoverController : SharedMoverController
                     var impulse = force * brakeInput * ShuttleComponent.BrakeCoefficient;
                     impulse = shuttleNorthAngle.RotateVec(impulse);
                     var forceMul = frameTime * body.InvMass;
-                    var maxVelocity = (-body.LinearVelocity).Length() / forceMul;
+                    var maxVelocity = (-refLinearVel).Length() / forceMul;
 
                     // Don't overshoot
                     if (impulse.Length() > maxVelocity)
@@ -424,18 +427,18 @@ public sealed class MoverController : SharedMoverController
                     _thruster.DisableLinearThrusters(shuttle);
                 }
 
-                if (body.AngularVelocity != 0f)
+                if (refAngularVel != 0f)
                 {
-                    var torque = shuttle.AngularThrust * brakeInput * (body.AngularVelocity > 0f ? -1f : 1f) * ShuttleComponent.BrakeCoefficient;
+                    var torque = shuttle.AngularThrust * brakeInput * (refAngularVel > 0f ? -1f : 1f) * ShuttleComponent.BrakeCoefficient;
                     var torqueMul = body.InvI * frameTime;
 
-                    if (body.AngularVelocity > 0f)
+                    if (refAngularVel > 0f)
                     {
-                        torque = MathF.Max(-body.AngularVelocity / torqueMul, torque);
+                        torque = MathF.Max(-refAngularVel / torqueMul, torque);
                     }
                     else
                     {
-                        torque = MathF.Min(-body.AngularVelocity / torqueMul, torque);
+                        torque = MathF.Min(-refAngularVel / torqueMul, torque);
                     }
 
                     if (!torque.Equals(0f))
@@ -515,7 +518,7 @@ public sealed class MoverController : SharedMoverController
 
                 var forceMul = frameTime * body.InvMass;
 
-                var localVel = (-shuttleNorthAngle).RotateVec(body.LinearVelocity);
+                var localVel = (-shuttleNorthAngle).RotateVec(refLinearVel);
                 var maxVelocity = ObtainMaxVel(localVel, shuttle); // max for current travel dir
                 var maxWishVelocity = ObtainMaxVel(totalForce, shuttle);
                 var properAccel = (maxWishVelocity - localVel) / forceMul;
@@ -553,8 +556,8 @@ public sealed class MoverController : SharedMoverController
                 var torqueMul = body.InvI * frameTime;
 
                 torque = Math.Clamp(torque,
-                    (-ShuttleComponent.MaxAngularVelocity - body.AngularVelocity) / torqueMul,
-                    (ShuttleComponent.MaxAngularVelocity - body.AngularVelocity) / torqueMul);
+                    (-ShuttleComponent.MaxAngularVelocity - refAngularVel) / torqueMul,
+                    (ShuttleComponent.MaxAngularVelocity - refAngularVel) / torqueMul);
 
                 if (!torque.Equals(0f))
                 {
@@ -571,6 +574,25 @@ public sealed class MoverController : SharedMoverController
     public static float Vector2Dot(Vector2 value1, Vector2 value2)
     {
         return Vector2.Dot(value1, value2);
+    }
+
+    /// <summary>
+    /// CitadelStation: velocity the pilot's brake and speed caps work against.
+    /// A SubGrid attached to a host grid uses its host-relative velocity (in world axes),
+    /// so braking stops it on the deck instead of fighting the host's motion. Everything else: world velocity.
+    /// </summary>
+    public (Vector2 Linear, float Angular) GetPilotReferenceVelocity(EntityUid uid, PhysicsComponent body)
+    {
+        if (TryComp<SubGridComponent>(uid, out var sub) &&
+            sub.HostPoseValid &&
+            sub.HostGrid is { } host &&
+            !TerminatingOrDeleted(host))
+        {
+            var hostRot = _xformSystem.GetWorldRotation(host);
+            return (hostRot.RotateVec(sub.RelativeLinearVelocity), sub.RelativeAngularVelocity);
+        }
+
+        return (body.LinearVelocity, body.AngularVelocity);
     }
 
     private bool CanPilot(EntityUid shuttleUid)

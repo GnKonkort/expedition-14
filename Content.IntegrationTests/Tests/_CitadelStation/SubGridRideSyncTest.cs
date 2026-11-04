@@ -124,6 +124,17 @@ public sealed class SubGridRideSyncTest
 
         await server.WaitAssertion(() =>
         {
+            // Brake / speed caps must see the pad as stopped relative to its host, not moving with it.
+            var body = sEntMan.GetComponent<PhysicsComponent>(sub);
+            var hostBody = sEntMan.GetComponent<PhysicsComponent>(host);
+            Assert.That((body.LinearVelocity - hostBody.LinearVelocity).Length(), Is.LessThan(0.05f),
+                "Parked pad must move with its host.");
+            var (refLinear, refAngular) = sEntMan.System<Content.Server.Physics.Controllers.MoverController>()
+                .GetPilotReferenceVelocity(sub, body);
+            Assert.That(refLinear.Length(), Is.LessThan(0.05f),
+                "Pilot reference velocity of a pad parked on a moving host must be ~0 (host-relative).");
+            Assert.That(MathF.Abs(refAngular), Is.LessThan(0.01f));
+
             Assert.That(sEntMan.GetComponent<TransformComponent>(itemOnPad).ParentUid, Is.EqualTo(sub),
                 "Item lying on the pad must stay on the pad while the host moves.");
             Assert.That(sEntMan.GetComponent<TransformComponent>(itemUnderPad).ParentUid, Is.EqualTo(host),
