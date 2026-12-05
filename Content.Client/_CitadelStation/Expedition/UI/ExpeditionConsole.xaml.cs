@@ -30,7 +30,7 @@ public sealed partial class ExpeditionConsole : FancyWindow
             foreach (var goal in goals)
             {
                 any = true;
-                _goalListContainer.AddChild(new ExpeditionConsoleGoalEntry(goal.Goal, goal.Description));
+                _goalListContainer.AddChild(new ExpeditionConsoleGoalEntry(goal.Goal, goal.Description, goal.Icon, goal.Completion));
             }
         }
 

@@ -34,10 +34,12 @@
   - type: AccessReader
     access: [["Captain"]]
   - type: Speech
-  - type: ContainerContainer
-    containers:
-      CashContainer: !type:ContainerSlot
-        ent: null
+  - type: EmitSoundOnInteractUsing  
+    sound:  
+      path: /Audio/Items/beep.ogg  
+    whitelist:  
+      components:
+        - Cash
 
 - type: entity
   parent: [BaseStructureIndestructible, BaseStructureComputerTabletop, ComputerExpeditionControl]
