@@ -16,11 +16,11 @@ public partial class SharedExpeditionSystem : EntitySystem {
 
     private void onComponentRemove(Entity<ExpeditionConsoleComponent> ent, ref ComponentRemove args)
     {
-        _itemSlotsSystem.RemoveItemSlot(ent.Owner, ent.Comp.CashSlot);
+        
     }
 
     private void onComponentInit(Entity<ExpeditionConsoleComponent> ent, ref ComponentInit args)
     {
-        _itemSlotsSystem.AddItemSlot(ent.Owner, ent.Comp.CashSlotId, ent.Comp.CashSlot);
+        
     }
 }

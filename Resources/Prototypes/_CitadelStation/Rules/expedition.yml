@@ -22,6 +22,9 @@
   - type: ExpeditionGoalMetadata
     goalName: "Обеспечьте финансы"
     goalDescription: "Заработайте деняк"
+    icon:  
+      sprite: /Textures/Interface/Alerts/pressure.rsi  
+      state: lowpressure1
 
 
 - type: entity
@@ -34,3 +37,7 @@
   - type: ExpeditionGoalMetadata
     goalName: "Обеспечьте хуйню"
     goalDescription: "Постройте реле"
+    icon:  
+      sprite: /Textures/Interface/Alerts/pressure.rsi  
+      state: lowpressure2
+

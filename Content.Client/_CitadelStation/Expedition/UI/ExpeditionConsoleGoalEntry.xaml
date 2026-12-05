@@ -40,6 +40,16 @@
                 HorizontalExpand="True"
                 VerticalExpand="True"/>
 
+            <!-- Progress bar -->
+            <ProgressBar
+                Name="GoalProgressBar"
+                MinValue="0"
+                MaxValue="1"
+                Value="0"
+                HorizontalExpand="True"
+                MinHeight="12"
+                Margin="0 2 0 0" />
+
             <!-- Submit button aligned to the right -->
             <BoxContainer
                 Orientation="Horizontal"
@@ -55,3 +65,4 @@
 
     </BoxContainer>
 </PanelContainer>
+
