@@ -16,4 +16,10 @@ public sealed partial class ExpeditionGoalMetadataComponent : Component
 
     [DataField("icon")]
     public SpriteSpecifier icon = default!;
+
+    [DataField("nextUpdate")]
+    public TimeSpan NextUpdate = TimeSpan.FromSeconds(0);
+
+    [DataField("updateInterval")]
+    public TimeSpan UpdateInterval = TimeSpan.FromSeconds(1);
 }
