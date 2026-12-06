@@ -2,15 +2,13 @@
 using Content.Server._CitadelStation.Expedition.Goals.Components;
 using Content.Shared._CitadelStation.Expedition.Components;
 using Content.Shared._CitadelStation.Expedition.Interfaces;
+using Robust.Shared.Timing;
 
 namespace Content.Server._CitadelStation.Expedition.Goals.Systems;
 public sealed partial class EnsureBluespaceComms : EntitySystem, IExpeditionGoal
 {
-
-    private const float UpdateTime = 1.0f;
-    private float _updateTimer;
-
     private readonly ISawmill _saw = default!;
+    [Dependency] private IGameTiming _timing = default!;
     public EnsureBluespaceComms()
     {
         _saw = Logger.GetSawmill("accMoneyGoal");
@@ -20,19 +18,14 @@ public sealed partial class EnsureBluespaceComms : EntitySystem, IExpeditionGoal
     {
         base.Update(frameTime);
 
-        _updateTimer += frameTime;
-
-        //_saw.Debug($"_updateTimer = {_updateTimer}");
-
-        if (_updateTimer < UpdateTime)
-            return;
-
-        _updateTimer -= UpdateTime;
-
         var gamerule = EntityQueryEnumerator<EnsureBlueSpaceCommsComponent, ExpeditionGoalMetadataComponent>();
 
         while (gamerule.MoveNext(out var _, out var _, out var expeditionGoalMetadata))
         {
+            if (_timing.CurTime < expeditionGoalMetadata.NextUpdate)
+                continue;
+
+            expeditionGoalMetadata.NextUpdate += expeditionGoalMetadata.UpdateInterval;
             expeditionGoalMetadata.completion = this.goalCompletion();
         }
     }
