@@ -4,7 +4,7 @@ using Robust.Shared.GameObjects;
 
 namespace Content.Server._CitadelStation.Expedition.StarNetwork.Components;
 
-public sealed partial class SolarPlanetComponent : Component
+public sealed partial class SolarPlanetComponent : Robust.Shared.GameObjects.Component
 {
     [DataField(required: true)]
     public string PlanetName = "[UNKNOWN]";
@@ -13,5 +13,5 @@ public sealed partial class SolarPlanetComponent : Component
     public string PlanetDescription = "[UNKNOWN]";
 
     [DataField(required: true)]
-    public string BiomePrototypeId = "NONE";
+    public string BiomeTemplatePrototypeId = "Continental";
 }
