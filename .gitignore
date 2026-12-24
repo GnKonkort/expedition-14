@@ -306,3 +306,6 @@ Resources/MapImages
 
 # Direnv stuff
 .direnv/
+
+# Local study clone of unlicensed Body Soft Physics sources
+docs/soft-body-deform/_study/

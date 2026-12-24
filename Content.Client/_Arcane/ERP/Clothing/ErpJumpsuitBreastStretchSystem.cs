@@ -42,7 +42,6 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
     ];
 
     private const string BodyStateName = "equipped";
-    private const string BreastStateName = "breast";
     private const byte AlphaThreshold = 40;
     private const byte SolidClothAlpha = 200;
 
@@ -54,7 +53,7 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
     private readonly MemoryContentRoot _memoryRoot = new();
     private bool _rootMounted;
 
-    private const int StretchGenVersion = 8;
+    private const int StretchGenVersion = 11;
     private readonly Dictionary<(string rsi, string state, string breastRsi, int size, string species, Sex sex, int gen), ResPath> _rsiCache = new();
 
     public override void Initialize()
@@ -72,7 +71,7 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
     private void OnShutdown(Entity<ErpJumpsuitStretchComponent> ent, ref ComponentShutdown args)
     {
         if (TryComp<SpriteComponent>(ent, out var sprite))
-            RemoveBounceLayer(ent, sprite);
+            RemoveMappedLayer(ent, sprite, ErpJumpsuitStretchComponent.BounceLayerKey);
 
         ent.Comp.LayerKeys.Clear();
         ent.Comp.BounceLayerKeyActive = null;
@@ -82,7 +81,7 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
     public void Clear(EntityUid uid)
     {
         if (TryComp<SpriteComponent>(uid, out var sprite))
-            RemoveBounceLayer(uid, sprite);
+            RemoveMappedLayer(uid, sprite, ErpJumpsuitStretchComponent.BounceLayerKey);
 
         if (HasComp<ErpJumpsuitStretchComponent>(uid))
             RemComp<ErpJumpsuitStretchComponent>(uid);
@@ -109,6 +108,7 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
         string? rsiPath = null;
         string? state = null;
         string? primaryKey = null;
+        var generatedOnLayer = false;
 
         foreach (var key in layerKeys)
         {
@@ -125,7 +125,20 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
             rsiPath = layer.ActualRsi.Path.ToString();
             state = layer.RsiState.Name;
             primaryKey = key;
+            generatedOnLayer = rsiPath.Contains("jumpsuit-stretch", StringComparison.OrdinalIgnoreCase)
+                               || state == BodyStateName;
             break;
+        }
+
+        // Clothing refresh can re-read the layer we already replaced. Rebuild from
+        // the original jumpsuit, not from the generated suit sheet.
+        if (generatedOnLayer &&
+            TryComp<ErpJumpsuitStretchComponent>(uid, out var existing) &&
+            !string.IsNullOrEmpty(existing.SourceRsiPath) &&
+            !string.IsNullOrEmpty(existing.SourceState))
+        {
+            rsiPath = existing.SourceRsiPath;
+            state = existing.SourceState;
         }
 
         if (rsiPath == null || state == null || primaryKey == null)
@@ -148,6 +161,7 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
         }
 
         var stretch = EnsureComp<ErpJumpsuitStretchComponent>(uid);
+        var sameSheet = stretch.GeneratedRsiPath == generatedPath;
         stretch.BreastSize = breastSize;
         stretch.SourceRsiPath = rsiPath;
         stretch.SourceState = state;
@@ -155,46 +169,27 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
         stretch.LayerKeys.Clear();
         stretch.LayerKeys.Add(primaryKey);
 
-        // Body stays put; breast cloth is a sibling overlay.
-        _sprite.LayerSetRsi((uid, sprite), primaryKey, generatedPath, BodyStateName);
-        EnsureBounceLayer(uid, sprite, primaryKey, generatedPath);
-        stretch.BounceLayerKeyActive = ErpJumpsuitStretchComponent.BounceLayerKey;
-    }
-
-    private void EnsureBounceLayer(EntityUid uid, SpriteComponent sprite, string primaryKey, ResPath generatedPath)
-    {
-        var primaryColor = Robust.Shared.Maths.Color.White;
-        var insertAfter = (int?) null;
+        // The stretched suit is one sheet. Bounce warps only the breast weights on this layer,
+        // so the cloth outline moves with the mesh and no cutout opens under an overlay.
         if (_sprite.LayerMapTryGet((uid, sprite), primaryKey, out var primaryIdx, false))
         {
-            insertAfter = primaryIdx + 1;
-            primaryColor = sprite[primaryIdx].Color;
+            var layer = sprite[primaryIdx];
+            var keepWarp = sameSheet && !layer.RsiState.IsValid && layer.Texture != null;
+            if (!keepWarp)
+                _sprite.LayerSetRsi((uid, sprite), primaryIdx, generatedPath, BodyStateName);
         }
 
-        if (!_sprite.LayerMapTryGet((uid, sprite), ErpJumpsuitStretchComponent.BounceLayerKey, out var bounceIdx, false))
-        {
-            bounceIdx = _sprite.AddLayer(
-                (uid, sprite),
-                new SpriteSpecifier.Rsi(generatedPath, BreastStateName),
-                insertAfter);
-            _sprite.LayerMapSet((uid, sprite), ErpJumpsuitStretchComponent.BounceLayerKey, bounceIdx);
-        }
-
-        _sprite.LayerSetRsi((uid, sprite), bounceIdx, generatedPath, BreastStateName);
-        _sprite.LayerSetColor((uid, sprite), bounceIdx, primaryColor);
-        _sprite.LayerSetVisible((uid, sprite), bounceIdx, true);
-        _sprite.LayerSetOffset((uid, sprite), bounceIdx, Vector2.Zero);
-        _sprite.LayerSetScale((uid, sprite), bounceIdx, Vector2.One);
-        _sprite.LayerSetRotation((uid, sprite), bounceIdx, Angle.Zero);
+        RemoveMappedLayer(uid, sprite, ErpJumpsuitStretchComponent.BounceLayerKey);
+        stretch.BounceLayerKeyActive = primaryKey;
     }
 
-    private void RemoveBounceLayer(EntityUid uid, SpriteComponent sprite)
+    private void RemoveMappedLayer(EntityUid uid, SpriteComponent sprite, string layerKey)
     {
-        if (!_sprite.LayerMapTryGet((uid, sprite), ErpJumpsuitStretchComponent.BounceLayerKey, out var idx, false))
+        if (!_sprite.LayerMapTryGet((uid, sprite), layerKey, out var idx, false))
             return;
 
         _sprite.LayerSetVisible((uid, sprite), idx, false);
-        _sprite.LayerMapRemove((uid, sprite), ErpJumpsuitStretchComponent.BounceLayerKey);
+        _sprite.LayerMapRemove((uid, sprite), layerKey);
         _sprite.RemoveLayer((uid, sprite), idx);
     }
 
@@ -250,23 +245,15 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
 
         using var bodySilhouette = BuildBodySilhouette(clothingSource.Width, clothingSource.Height, species, sex);
 
-        using var bodyClothing = clothingSource.Clone();
-        ExpandClothingOverSilhouette(bodyClothing, bodySilhouette, breast: null);
-
         using var fullClothing = clothingSource.Clone();
         using var fullSilhouette = bodySilhouette.Clone();
         OrAlphaInto(fullSilhouette, breast);
         ExpandClothingOverSilhouette(fullClothing, fullSilhouette, breast);
 
-        // Breast cloth only on overlay; punch that region out of the body suit.
-        using var breastOverlay = ExtractBreastOverlay(fullClothing, bodyClothing, breast);
-        ClearWhereMasked(bodyClothing, breast);
-
         var id = HashCode.Combine(rsiPath, state, breastRsiPath, size, species, sex, StretchGenVersion).ToString("x8");
         var folderRel = new ResPath($"Textures/_Arcane/ERP/Generated/jumpsuit-stretch/{id}.rsi");
         var metaRel = folderRel / "meta.json";
         var bodyPngRel = folderRel / $"{BodyStateName}.png";
-        var breastPngRel = folderRel / $"{BreastStateName}.png";
 
         var metaJson =
             "{\n" +
@@ -275,8 +262,7 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
             "  \"copyright\": \"runtime generated erp jumpsuit stretch\",\n" +
             "  \"size\": { \"x\": 32, \"y\": 32 },\n" +
             "  \"states\": [\n" +
-            "    { \"name\": \"" + BodyStateName + "\", \"directions\": 4 },\n" +
-            "    { \"name\": \"" + BreastStateName + "\", \"directions\": 4 }\n" +
+            "    { \"name\": \"" + BodyStateName + "\", \"directions\": 4 }\n" +
             "  ]\n" +
             "}\n";
 
@@ -284,78 +270,14 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
 
         using (var ms = new MemoryStream())
         {
-            bodyClothing.SaveAsPng(ms);
+            fullClothing.SaveAsPng(ms);
             _memoryRoot.AddOrUpdateFile(bodyPngRel, ms.ToArray());
-        }
-
-        using (var ms = new MemoryStream())
-        {
-            breastOverlay.SaveAsPng(ms);
-            _memoryRoot.AddOrUpdateFile(breastPngRel, ms.ToArray());
         }
 
         generatedRsiPath = new ResPath($"_Arcane/ERP/Generated/jumpsuit-stretch/{id}.rsi");
         var cachePath = SpriteSystem.TextureRoot / generatedRsiPath;
         _cache.ReloadResource<RSIResource>(cachePath);
         return _cache.TryGetResource<RSIResource>(cachePath, out _);
-    }
-
-    /// <summary>
-    /// Cloth on the breast mask from the full stretch. Prefers full-stretch pixels; falls back
-    /// to body-stretch samples so the overlay is never an empty/white plate.
-    /// </summary>
-    private static Image<Rgba32> ExtractBreastOverlay(
-        Image<Rgba32> fullClothing,
-        Image<Rgba32> bodyClothing,
-        Image<Rgba32> breast)
-    {
-        var overlay = new Image<Rgba32>(fullClothing.Width, fullClothing.Height);
-        var w = Math.Min(fullClothing.Width, breast.Width);
-        var h = Math.Min(fullClothing.Height, breast.Height);
-        var fullSpan = fullClothing.GetPixelSpan();
-        var bodySpan = bodyClothing.GetPixelSpan();
-        var breastSpan = breast.GetPixelSpan();
-        var outSpan = overlay.GetPixelSpan();
-
-        for (var y = 0; y < h; y++)
-        for (var x = 0; x < w; x++)
-        {
-            var bIdx = y * breast.Width + x;
-            if (breastSpan[bIdx].A < AlphaThreshold)
-                continue;
-
-            var cIdx = y * fullClothing.Width + x;
-            var full = fullSpan[cIdx];
-            if (full.A >= AlphaThreshold)
-            {
-                outSpan[cIdx] = full;
-                continue;
-            }
-
-            // Should be rare — keep shape filled with body cloth rather than leaving a hole.
-            var body = bodySpan[cIdx];
-            if (body.A >= AlphaThreshold)
-                outSpan[cIdx] = body;
-        }
-
-        return overlay;
-    }
-
-    private static void ClearWhereMasked(Image<Rgba32> image, Image<Rgba32> mask)
-    {
-        var w = Math.Min(image.Width, mask.Width);
-        var h = Math.Min(image.Height, mask.Height);
-        var imgSpan = image.GetPixelSpan();
-        var maskSpan = mask.GetPixelSpan();
-
-        for (var y = 0; y < h; y++)
-        for (var x = 0; x < w; x++)
-        {
-            if (maskSpan[y * mask.Width + x].A < AlphaThreshold)
-                continue;
-
-            imgSpan[y * image.Width + x] = default;
-        }
     }
 
     private Image<Rgba32> BuildBodySilhouette(int width, int height, string species, Sex sex)

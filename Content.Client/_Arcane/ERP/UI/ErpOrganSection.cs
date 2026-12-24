@@ -212,7 +212,7 @@ public sealed class ErpOrganSection : BoxContainer
         var jumpsuit = new CheckBox
         {
             Text = Loc.GetString("erp-breast-bounce-jumpsuit-label"),
-            Pressed = false,
+            Pressed = true,
         };
         jumpsuit.OnToggled += _ => NotifyBreastBounceChange();
         bounceBox.AddChild(jumpsuit);

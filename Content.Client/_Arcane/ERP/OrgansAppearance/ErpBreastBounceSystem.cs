@@ -1,27 +1,44 @@
 using System.Numerics;
 using Content.Client._Arcane.ERP.Clothing;
+using Content.Client._Arcane.ERP.OrgansAppearance.SoftDeform;
+using Content.Shared._Arcane.ERP.Clothing;
 using Content.Shared._Arcane.ERP.OrgansAppearance;
 using Content.Shared._Arcane.ERP.Preferences;
 using Content.Shared.Armor;
+using Content.Shared.Humanoid;
 using Content.Shared.Inventory;
 using Content.Shared.Tag;
 using Robust.Client.GameObjects;
+using Robust.Client.Graphics;
+using Robust.Shared.ContentPack;
+using Robust.Shared.Graphics.RSI;
 using Robust.Shared.Physics.Components;
 using Robust.Shared.Prototypes;
 using Robust.Shared.Random;
+using Robust.Shared.Utility;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 
 namespace Content.Client._Arcane.ERP.OrgansAppearance;
 
 /// <summary>
-/// Breast bounce spring. Nude: organ layer. In jumpsuit: breast-cloth overlay only
-/// (body suit stays static). Armor/hardsuits always suppress.
+/// Breast bounce spring. Nude human breasts and the matching jumpsuit cloth
+/// overlay use UV mesh deformation. Other species still move the layer as a whole.
+/// Armor/hardsuits suppress by default. Worn items can also carry
+/// <see cref="ErpBreastBounceModifierComponent"/> or the tags
+/// ErpBreastBounceDisable / ErpBreastBounceDampen.
+/// Soft-chest principle: Body Soft Physics by SANGUO / Sideria
+/// (https://github.com/sanguodxj-byte/Bodyphysics). See docs/soft-body-deform/ATTRIBUTION.md.
 /// </summary>
 public sealed class ErpBreastBounceSystem : EntitySystem
 {
     private const string BreastLayerKey = "erp_breasts";
     private const string OuterClothingSlot = "outerClothing";
+    private const float DampenTagMultiplier = 0.4f;
 
     private static readonly ProtoId<TagPrototype> HardsuitTag = "Hardsuit";
+    private static readonly ProtoId<TagPrototype> BounceDisableTag = "ErpBreastBounceDisable";
+    private static readonly ProtoId<TagPrototype> BounceDampenTag = "ErpBreastBounceDampen";
 
     private const float DisplayScaleY = 0.034f;
     private const float DisplayScaleX = 0.028f;
@@ -33,14 +50,31 @@ public sealed class ErpBreastBounceSystem : EntitySystem
     [Dependency] private readonly IRobustRandom _random = default!;
     [Dependency] private readonly InventorySystem _inventory = default!;
     [Dependency] private readonly TagSystem _tag = default!;
+    [Dependency] private readonly IEyeManager _eye = default!;
+    [Dependency] private readonly IClyde _clyde = default!;
+    [Dependency] private readonly IResourceManager _resources = default!;
+    [Dependency] private readonly IPrototypeManager _proto = default!;
 
     private readonly Dictionary<EntityUid, EntityBounceState> _states = new();
     private readonly List<string> _layerKeyScratch = new();
+    private readonly List<EntityUid> _staleScratch = new();
+    private BreastSoftAssets? _softAssets;
+
+    public override void Initialize()
+    {
+        base.Initialize();
+        _softAssets = new BreastSoftAssets(_resources);
+    }
 
     public override void Shutdown()
     {
         base.Shutdown();
+        foreach (var state in _states.Values)
+            DisposeMesh(state);
+
         _states.Clear();
+        _softAssets?.Dispose();
+        _softAssets = null;
     }
 
     public override void FrameUpdate(float frameTime)
@@ -59,11 +93,16 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             }
 
             var bounce = BreastBouncePreferences.Normalize(visuals.BreastBounce);
-            if (!bounce.Enabled || IsBlockedByOuterArmor(uid))
+            var wornMultiplier = GetWornBounceMultiplier(uid);
+            if (!bounce.Enabled || wornMultiplier <= 0.001f)
             {
                 ClearEntity(uid, sprite);
                 continue;
             }
+
+            bounce = bounce.Clone();
+            bounce.Bounce *= wornMultiplier;
+            bounce.SideBounce *= wornMultiplier;
 
             if (!TryResolveBounceLayerKeys(uid, sprite, visuals, bounce, _layerKeyScratch, out var jumpsuitMode))
             {
@@ -83,7 +122,9 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             var yawDelta = (float) (worldRot - new Angle(state.LastYaw)).Reduced().Theta;
             state.LastYaw = (float) worldRot.Theta;
 
+            var prevVel = state.LastVelocity;
             var motion = Vector2.Lerp(state.LastVelocity, vel, 0.55f) * dt;
+            var accel = vel - prevVel;
             state.LastVelocity = vel;
 
             var size = Math.Clamp(breastCfg.Size, 1, 4);
@@ -108,13 +149,14 @@ public sealed class ErpBreastBounceSystem : EntitySystem
 
             state.LastVertVel = vertVel;
 
-            var facing = worldRot.GetCardinalDir();
-            var sideView = facing is Direction.East or Direction.West;
+            var breastDir = CurrentBreastDirection(xform);
+            var sideView = breastDir is RsiDirection.East or RsiDirection.West;
             var yawImpulse = -(yawDelta / 0.35f) * intensity;
 
             TickOne(
                 state.Sim,
                 motion,
+                accel,
                 walkSpeed,
                 state.WalkPhase,
                 yawImpulse,
@@ -130,20 +172,64 @@ public sealed class ErpBreastBounceSystem : EntitySystem
                 if (!_sprite.LayerMapTryGet((uid, sprite), key, out var layerIdx, false))
                     continue;
 
+                if (TryApplyHumanMesh(uid, sprite, layerIdx, state, breastCfg.Size, bounce, sideAmt, dt, jumpsuitMode, breastDir, walkSpeed))
+                    continue;
+
+                if (state.MeshActive)
+                    RestoreMeshLayer(uid, sprite, layerIdx, state);
+
+                if (jumpsuitMode)
+                {
+                    ResetLayer(uid, sprite, layerIdx);
+                    continue;
+                }
+
                 ApplyVisual(uid, sprite, layerIdx, state.Sim, sideView, sideAmt, jumpsuitMode);
             }
         }
+
+        _staleScratch.Clear();
+        foreach (var uid in _states.Keys)
+        {
+            if (!HasComp<ErpOrganVisualsComponent>(uid))
+                _staleScratch.Add(uid);
+        }
+
+        foreach (var uid in _staleScratch)
+        {
+            if (!_states.Remove(uid, out var stale))
+                continue;
+
+            if (TryComp<SpriteComponent>(uid, out var sprite))
+                RestoreLayers(uid, sprite, stale);
+
+            DisposeMesh(stale);
+        }
     }
 
-    private bool IsBlockedByOuterArmor(EntityUid uid)
+    private float GetWornBounceMultiplier(EntityUid uid)
     {
-        if (!_inventory.TryGetSlotEntity(uid, OuterClothingSlot, out var outer))
-            return false;
+        var multiplier = 1f;
 
-        if (HasComp<ArmorComponent>(outer.Value))
-            return true;
+        if (_inventory.TryGetSlotEntity(uid, OuterClothingSlot, out var outer) &&
+            (HasComp<ArmorComponent>(outer.Value) || _tag.HasTag(outer.Value, HardsuitTag)))
+        {
+            multiplier = 0f;
+        }
 
-        return _tag.HasTag(outer.Value, HardsuitTag);
+        var enumerator = _inventory.GetSlotEnumerator(uid);
+        while (enumerator.NextItem(out var item))
+        {
+            if (TryComp<ErpBreastBounceModifierComponent>(item, out var modifier))
+                multiplier = MathF.Min(multiplier, Math.Clamp(modifier.Multiplier, 0f, 1f));
+
+            if (_tag.HasTag(item, BounceDisableTag))
+                multiplier = 0f;
+            else if (_tag.HasTag(item, BounceDampenTag))
+                multiplier = MathF.Min(multiplier, DampenTagMultiplier);
+        }
+
+        return multiplier;
     }
 
     private bool TryResolveBounceLayerKeys(
@@ -168,9 +254,6 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             return true;
         }
 
-        if (!bounce.EnabledInJumpsuit)
-            return false;
-
         if (!TryComp<ErpJumpsuitStretchComponent>(uid, out var stretch) ||
             string.IsNullOrEmpty(stretch.BounceLayerKeyActive))
             return false;
@@ -193,7 +276,10 @@ public sealed class ErpBreastBounceSystem : EntitySystem
                 continue;
 
             if (_sprite.LayerMapTryGet((uid, sprite), oldKey, out var oldIdx, false))
+            {
+                RestoreMeshLayer(uid, sprite, oldIdx, state);
                 ResetLayer(uid, sprite, oldIdx);
+            }
 
             state.ActiveLayerKeys.RemoveAt(i);
         }
@@ -208,6 +294,7 @@ public sealed class ErpBreastBounceSystem : EntitySystem
     private static void TickOne(
         BreastPhysicsSim sim,
         Vector2 motion,
+        Vector2 accel,
         float walkSpeed,
         float walkPhase,
         float yawImpulse,
@@ -218,18 +305,21 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         int leanSign,
         float dt)
     {
-        var targetY = motion.Y * bounceIntensity * 12f;
-        targetY += breastWeight;
+        // Walk bounce follows planar speed so south, west, and east keep the same stride.
+        var targetY = breastWeight;
+        targetY += Math.Clamp(accel.Y, -8f, 8f) * bounceIntensity * 0.18f;
 
         var f2 = MathF.Max(1f, walkSpeed * walkSpeed);
         targetY += MathF.Cos(walkPhase * 0.6662f + MathF.PI) * 0.45f * walkSpeed * 0.55f / f2 * bounceIntensity * 2.2f;
-        targetY += MathF.Sin(walkPhase) * MathF.Abs(motion.X) * bounceIntensity * 2.5f;
+        targetY += MathF.Sin(walkPhase) * walkSpeed * 0.085f * bounceIntensity;
+        targetY += MathF.Sin(walkPhase * 0.5f) * walkSpeed * 0.04f * bounceIntensity;
 
         var targetX = -yawImpulse / 10f * (0.35f + sideAmt * 0.65f);
         targetX += motion.X * bounceIntensity * 4f * (0.25f + sideAmt * 0.75f);
+        targetX += Math.Clamp(accel.X, -8f, 8f) * bounceIntensity * 0.08f * (0.35f + sideAmt);
 
         var targetRot = yawImpulse * 0.85f;
-        targetRot += motion.Y * bounceIntensity * 2.5f * leanSign;
+        targetRot += (motion.Y + motion.X * 0.35f) * bounceIntensity * 2.5f * leanSign;
 
         var percent = floppiness;
         var bounceAmount = Math.Clamp(0.45f * (1f - percent) + 0.15f, 0.15f, 0.6f);
@@ -268,6 +358,267 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             sim.PosY = 1.15f;
             sim.VelY = 0f;
         }
+    }
+
+    private bool TryApplyHumanMesh(
+        EntityUid uid,
+        SpriteComponent sprite,
+        int layerIdx,
+        EntityBounceState state,
+        int size,
+        BreastBouncePreferences bounce,
+        float sideAmt,
+        float dt,
+        bool jumpsuitMode,
+        RsiDirection dir,
+        float walkSpeed)
+    {
+        if (_softAssets == null)
+            return false;
+
+        if (!TryCaptureSoftSource(uid, sprite, layerIdx, state, size, jumpsuitMode))
+            return false;
+
+        var pose = BuildSoftPose(state, dir, size, bounce, sideAmt, dt, jumpsuitMode);
+        // At rest the engine's RSI already picks the facing. Replacing it with a
+        // single warped frame made the nude breasts look stuck or wrong.
+        if (dir == RsiDirection.North || pose.Magnitude < 0.08f)
+        {
+            if (state.MeshActive)
+                RestoreMeshLayer(uid, sprite, layerIdx, state);
+
+            ResetLayer(uid, sprite, layerIdx);
+            return true;
+        }
+
+        if (!TryGetSoftSheet(state, jumpsuitMode, out var sheet))
+            return false;
+
+        if (state.EnvelopeState == null ||
+            !BreastSoftEnvelope.TryGet(state.EnvelopeState, dir, out var envelope))
+        {
+            return false;
+        }
+
+        // Keep the tip on the breast edge. A wider envelope left the cloth outline
+        // with only a fraction of the tip travel, so the suit barely changed.
+        if (jumpsuitMode)
+            envelope = envelope.Expanded(1f);
+
+        state.WarpImage ??= new Image<Rgba32>(BreastSoftWarp.FrameSize, BreastSoftWarp.FrameSize);
+        BreastSoftWarp.Warp(sheet, dir, envelope, pose, state.WarpImage);
+
+        var poseKey = HashCode.Combine(
+            (int) dir,
+            state.SourceRsi.ToString(),
+            Quantize(pose.LeftTip),
+            Quantize(pose.RightTip),
+            Quantize(pose.LeftRoot),
+            Quantize(pose.RightRoot),
+            (int) (pose.LeftRollRad * 1000f),
+            (int) (pose.LeftSquash * 1000f));
+
+        var layerLostTexture = sprite[layerIdx].RsiState.IsValid || state.WarpTexture == null;
+        if (!state.MeshActive || state.LastPoseKey != poseKey || layerLostTexture)
+        {
+            var uploaded = _clyde.LoadTextureFromImage(state.WarpImage, "erp-breast-soft");
+            var previous = state.WarpTexture;
+            state.WarpTexture = uploaded;
+            state.LastPoseKey = poseKey;
+            _sprite.LayerSetTexture((uid, sprite), layerIdx, uploaded);
+            previous?.Dispose();
+        }
+
+        ResetLayer(uid, sprite, layerIdx);
+        state.MeshActive = true;
+        return true;
+    }
+
+    private bool TryCaptureSoftSource(
+        EntityUid uid,
+        SpriteComponent sprite,
+        int layerIdx,
+        EntityBounceState state,
+        int size,
+        bool jumpsuitMode)
+    {
+        if (!jumpsuitMode && !UsesHumanBreastMesh(uid))
+            return false;
+
+        var layer = sprite[layerIdx];
+        if (layer.RsiState.IsValid && layer.ActualRsi is { } rsi && layer.RsiState.Name is { } stateName)
+        {
+            if (jumpsuitMode)
+            {
+                if (!BreastSoftAssets.IsJumpsuitOverlayRsi(rsi.Path))
+                    return false;
+            }
+            else if (!BreastSoftAssets.IsHumanBreastRsi(rsi.Path))
+            {
+                return false;
+            }
+
+            state.SourceRsi = rsi.Path;
+            state.SourceState = jumpsuitMode ? "equipped" : stateName;
+            state.EnvelopeState = jumpsuitMode ? BreastSoftAssets.SizeState(size) : stateName;
+            return true;
+        }
+
+        if (!state.MeshActive || state.SourceState == null || state.EnvelopeState == null)
+            return false;
+
+        return jumpsuitMode
+            ? BreastSoftAssets.IsJumpsuitOverlayRsi(state.SourceRsi)
+            : BreastSoftAssets.IsHumanBreastRsi(state.SourceRsi);
+    }
+
+    private bool TryGetSoftSheet(EntityBounceState state, bool jumpsuitMode, out Image<Rgba32> sheet)
+    {
+        sheet = null!;
+        if (_softAssets == null || state.SourceState == null)
+            return false;
+
+        return jumpsuitMode
+            ? _softAssets.TryGetRsiSheet(state.SourceRsi, state.SourceState, out sheet)
+            : _softAssets.TryGetHumanSheet(state.SourceState, out sheet);
+    }
+
+    private bool UsesHumanBreastMesh(EntityUid uid)
+    {
+        var species = CompOrNull<HumanoidAppearanceComponent>(uid)?.Species.Id ?? "Human";
+        ErpOrganVisualPrototype? fallback = null;
+
+        foreach (var proto in _proto.EnumeratePrototypes<ErpOrganVisualPrototype>())
+        {
+            if (proto.Slot != ErpOrganSlots.Breasts)
+                continue;
+
+            if (proto.Species.Count == 0)
+            {
+                fallback = proto;
+                continue;
+            }
+
+            if (!proto.Species.Contains(species))
+                continue;
+
+            return BreastSoftAssets.IsHumanBreastRsi(new ResPath(proto.Rsi));
+        }
+
+        return fallback != null && BreastSoftAssets.IsHumanBreastRsi(new ResPath(fallback.Rsi));
+    }
+
+    private RsiDirection CurrentBreastDirection(TransformComponent xform)
+    {
+        var angle = (_xform.GetWorldRotation(xform) + _eye.CurrentEye.Rotation).Reduced().FlipPositive();
+        return SpriteComponent.Layer.GetDirection(RsiDirectionType.Dir4, angle);
+    }
+
+    private static BreastSoftPose BuildSoftPose(
+        EntityBounceState state,
+        RsiDirection dir,
+        int size,
+        BreastBouncePreferences bounce,
+        float sideAmt,
+        float dt,
+        bool jumpsuitMode)
+    {
+        var follow = 1f - MathF.Exp(-dt * 11f);
+        state.TipLagY = Lerp(state.TipLagY, state.Sim.PosY, follow);
+        state.TipLagX = Lerp(state.TipLagX, state.Sim.PosX, follow);
+
+        var sizeNorm = Math.Clamp(size, 1, 4) / 4f;
+        var amp = (1.05f + sizeNorm * 1.15f) * (0.5f + bounce.Bounce * 0.95f);
+        // Suit cloth is a flat fill, so only the outline shows the motion.
+        // Give the clothed tips enough travel to move that outline by whole pixels.
+        if (jumpsuitMode)
+            amp *= 1.85f;
+        var tipY = Math.Clamp(state.TipLagY * amp, -2.55f, 2.55f);
+        var rootY = Math.Clamp(state.Sim.PosY * amp * 0.36f, -1.2f, 1.2f);
+        var tipX = Math.Clamp(state.TipLagX * amp * (0.28f + sideAmt * 0.55f), -1.9f, 1.9f);
+        var rootX = Math.Clamp(state.Sim.PosX * amp * 0.2f * sideAmt, -0.8f, 0.8f);
+        var squash = Math.Clamp(state.Sim.PosY / 1.5f, -1f, 1f);
+        var roll = Math.Clamp(state.Sim.Rot, -25f, 25f) * (MathF.PI / 180f) * 0.045f;
+
+        var pose = new BreastSoftPose { South = dir == RsiDirection.South };
+
+        if (dir == RsiDirection.South)
+        {
+            // Front view is only a few pixels tall, so give the tips a bit more travel.
+            var southTipY = Math.Clamp(tipY * 1.18f, -2.7f, 2.7f);
+            var southTipX = Math.Clamp(tipX + state.TipLagY * amp * 0.12f, -1.9f, 1.9f);
+            pose.LeftRoot = new Vector2(rootX, rootY);
+            pose.RightRoot = new Vector2(rootX, rootY);
+            pose.LeftTip = new Vector2(southTipX, southTipY);
+            pose.RightTip = bounce.Synchronized
+                ? pose.LeftTip
+                : new Vector2(southTipX * 0.82f, southTipY * 0.9f);
+            pose.LeftRollRad = roll;
+            pose.RightRollRad = bounce.Synchronized ? roll : -roll * 0.85f;
+            pose.LeftSquash = squash;
+            pose.RightSquash = bounce.Synchronized ? squash : squash * 0.9f;
+            return pose;
+        }
+
+        // Side view: +X on the east frame points away from the chest wall.
+        // West uses the same magnitudes on the mirrored silhouette.
+        var outward = dir == RsiDirection.East ? 1f : -1f;
+        var sideY = Math.Clamp(tipY * 1.08f, -2.55f, 2.55f);
+        var tipForward = Math.Clamp(sideY * 0.55f + tipX * 0.45f * outward + state.Sim.PosX * amp * 0.2f * outward, -2.1f, 2.1f);
+        var rootForward = tipForward * 0.32f;
+        var sideRoot = new Vector2(rootForward * outward, rootY);
+        var sideTip = new Vector2(tipForward * outward, sideY);
+
+        if (dir == RsiDirection.East)
+        {
+            pose.RightRoot = sideRoot;
+            pose.RightTip = sideTip;
+        }
+        else
+        {
+            pose.LeftRoot = sideRoot;
+            pose.LeftTip = sideTip;
+        }
+
+        return pose;
+    }
+
+    private static int Quantize(Vector2 value)
+        => ((int) MathF.Round(value.X * 20f) * 397) ^ (int) MathF.Round(value.Y * 20f);
+
+    private void RestoreMeshLayer(EntityUid uid, SpriteComponent sprite, int layerIdx, EntityBounceState state)
+    {
+        if (!state.MeshActive)
+            return;
+
+        if (state.SourceState != null)
+            _sprite.LayerSetRsi((uid, sprite), layerIdx, state.SourceRsi, state.SourceState);
+
+        state.WarpTexture?.Dispose();
+        state.WarpTexture = null;
+        state.MeshActive = false;
+        state.LastPoseKey = 0;
+    }
+
+    private void RestoreLayers(EntityUid uid, SpriteComponent sprite, EntityBounceState state)
+    {
+        foreach (var key in state.ActiveLayerKeys)
+        {
+            if (!_sprite.LayerMapTryGet((uid, sprite), key, out var idx, false))
+                continue;
+
+            RestoreMeshLayer(uid, sprite, idx, state);
+            ResetLayer(uid, sprite, idx);
+        }
+    }
+
+    private static void DisposeMesh(EntityBounceState state)
+    {
+        state.WarpTexture?.Dispose();
+        state.WarpTexture = null;
+        state.WarpImage?.Dispose();
+        state.WarpImage = null;
+        state.MeshActive = false;
     }
 
     private void ApplyVisual(
@@ -313,14 +664,13 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         if (!_states.TryGetValue(uid, out var state))
             return;
 
-        foreach (var key in state.ActiveLayerKeys)
-        {
-            if (_sprite.LayerMapTryGet((uid, sprite), key, out var idx, false))
-                ResetLayer(uid, sprite, idx);
-        }
+        RestoreLayers(uid, sprite, state);
+        DisposeMesh(state);
 
         state.Sim.Reset();
         state.WalkPhase = 0f;
+        state.TipLagY = 0f;
+        state.TipLagX = 0f;
         state.ActiveLayerKeys.Clear();
         _states.Remove(uid);
     }
@@ -354,6 +704,15 @@ internal sealed class EntityBounceState
     public float LastVertVel;
     public int RandomLean = 1;
     public Vector2 LastVelocity;
+    public float TipLagY;
+    public float TipLagX;
+    public bool MeshActive;
+    public int LastPoseKey;
+    public ResPath SourceRsi;
+    public string? SourceState;
+    public string? EnvelopeState;
+    public OwnedTexture? WarpTexture;
+    public Image<Rgba32>? WarpImage;
 }
 
 internal sealed class BreastPhysicsSim

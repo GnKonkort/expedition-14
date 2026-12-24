@@ -17,11 +17,11 @@ public sealed partial class BreastBouncePreferences
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// When true, bounce also drives the stretched jumpsuit layer (offset-only).
-    /// Forced off under armor/hardsuits.
+    /// When true, bounce also drives the stretched jumpsuit cloth overlay.
+    /// Forced off under armor/hardsuits and worn ErpBreastBounceDisable items.
     /// </summary>
     [DataField]
-    public bool EnabledInJumpsuit { get; set; }
+    public bool EnabledInJumpsuit { get; set; } = true;
 
     /// <summary>Vertical springiness while moving (0 = subtle, 1 = maximum).</summary>
     [DataField]

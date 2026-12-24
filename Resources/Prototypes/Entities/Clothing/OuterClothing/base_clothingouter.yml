@@ -140,6 +140,8 @@
     tags:
     - Hardsuit
     - WhitelistChameleon
+  - type: ErpBreastBounceModifier
+    multiplier: 0
   - type: ProtectedFromStepTriggers
     slots: WITHOUT_POCKET
   - type: DamageOnInteractProtection

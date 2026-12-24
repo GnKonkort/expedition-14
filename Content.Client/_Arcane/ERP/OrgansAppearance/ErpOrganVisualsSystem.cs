@@ -306,7 +306,16 @@ public sealed class ErpOrganVisualsSystem : EntitySystem
             _sprite.LayerMapSet((ent, sprite), layerKey, index);
         }
 
-        _sprite.LayerSetRsi((ent, sprite), index, rsiPath, stateName);
+        var layer = sprite[index];
+        // A warped breast frame has no RSI state. Reapplying the RSI here wiped the nude mesh
+        // on every appearance refresh, so the breasts snapped back and stopped moving.
+        var keepWarp = slotId == ErpOrganSlots.Breasts &&
+                       visible &&
+                       !layer.RsiState.IsValid &&
+                       layer.Texture != null;
+        if (!keepWarp)
+            _sprite.LayerSetRsi((ent, sprite), index, rsiPath, stateName);
+
         _sprite.LayerSetColor((ent, sprite), index, color);
         _sprite.LayerSetVisible((ent, sprite), index, visible);
     }
