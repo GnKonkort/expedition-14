@@ -54,6 +54,7 @@ public sealed class ErpBreastBounceSystem : EntitySystem
     [Dependency] private readonly IClyde _clyde = default!;
     [Dependency] private readonly IResourceManager _resources = default!;
     [Dependency] private readonly IPrototypeManager _proto = default!;
+    [Dependency] private readonly ErpJumpsuitBreastStretchSystem _jumpsuitStretch = default!;
 
     private readonly Dictionary<EntityUid, EntityBounceState> _states = new();
     private readonly List<string> _layerKeyScratch = new();
@@ -112,6 +113,8 @@ public sealed class ErpBreastBounceSystem : EntitySystem
 
             var state = GetState(uid);
             state.JumpsuitMode = jumpsuitMode;
+            if (jumpsuitMode)
+                _jumpsuitStretch.StripFemaleDisplacement(uid);
             SyncActiveLayers(uid, sprite, state, _layerKeyScratch);
 
             var vel = TryComp<PhysicsComponent>(uid, out var physics)

@@ -119,14 +119,20 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
                 continue;
 
             var layer = sprite[idx];
-            if (layer.ActualRsi == null || layer.RsiState.Name == null)
-                continue;
-
-            rsiPath = layer.ActualRsi.Path.ToString();
-            state = layer.RsiState.Name;
             primaryKey = key;
-            generatedOnLayer = rsiPath.Contains("jumpsuit-stretch", StringComparison.OrdinalIgnoreCase)
-                               || state == BodyStateName;
+            if (layer.ActualRsi != null && layer.RsiState.Name != null)
+            {
+                rsiPath = layer.ActualRsi.Path.ToString();
+                state = layer.RsiState.Name;
+                generatedOnLayer = rsiPath.Contains("jumpsuit-stretch", StringComparison.OrdinalIgnoreCase)
+                                   || state == BodyStateName;
+            }
+            else
+            {
+                // Bounce may have replaced the suit RSI with a warped texture.
+                generatedOnLayer = true;
+            }
+
             break;
         }
 
@@ -180,7 +186,43 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
         }
 
         RemoveMappedLayer(uid, sprite, ErpJumpsuitStretchComponent.BounceLayerKey);
+        StripFemaleDisplacement(uid, sprite, slots, primaryKey);
         stretch.BounceLayerKeyActive = primaryKey;
+    }
+
+    /// <summary>
+    /// Female jumpsuit displacement punches the chest pixels at the sides of the torso.
+    /// Those pixels sit outside the female torso, so the hole shows the black background.
+    /// Breast stretch already reshapes the suit, so the displacement must stay off.
+    /// </summary>
+    public void StripFemaleDisplacement(EntityUid uid)
+    {
+        if (!TryComp<SpriteComponent>(uid, out var sprite) ||
+            !TryComp<InventorySlotsComponent>(uid, out var slots) ||
+            !TryComp<ErpJumpsuitStretchComponent>(uid, out var stretch) ||
+            stretch.LayerKeys.Count == 0)
+        {
+            return;
+        }
+
+        StripFemaleDisplacement(uid, sprite, slots, stretch.LayerKeys[0]);
+    }
+
+    private void StripFemaleDisplacement(
+        EntityUid uid,
+        SpriteComponent sprite,
+        InventorySlotsComponent slots,
+        string primaryKey)
+    {
+        var displacementKey = primaryKey + "-displacement";
+        if (_sprite.LayerMapTryGet((uid, sprite), displacementKey, out _, false))
+            _sprite.RemoveLayer((uid, sprite), displacementKey, false);
+
+        if (slots.VisualLayerKeys.TryGetValue(ErpJumpsuitDisplacement.Slot, out var layerKeys))
+            layerKeys.Remove(displacementKey);
+
+        if (_sprite.LayerMapTryGet((uid, sprite), primaryKey, out var primaryIdx, false))
+            sprite.LayerSetShader(primaryIdx, null, null);
     }
 
     private void RemoveMappedLayer(EntityUid uid, SpriteComponent sprite, string layerKey)
