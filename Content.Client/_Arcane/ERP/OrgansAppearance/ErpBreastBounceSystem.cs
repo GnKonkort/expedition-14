@@ -31,6 +31,7 @@ namespace Content.Client._Arcane.ERP.OrgansAppearance;
 /// Soft-chest principle: Body Soft Physics by SANGUO / Sideria
 /// (https://github.com/sanguodxj-byte/Bodyphysics). See docs/soft-body-deform/ATTRIBUTION.md.
 /// Signature check commit for the jiggle-physics branch.
+/// Commit identity uses Guardsman23 and 237577596+Guardsman23@users.noreply.github.com.
 /// </summary>
 public sealed class ErpBreastBounceSystem : EntitySystem
 {
