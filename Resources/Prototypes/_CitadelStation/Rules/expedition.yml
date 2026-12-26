@@ -5,4 +5,41 @@
   - type: GameRule
     minPlayers: 0
   - type: ExpeditionRule
-    expeditionName: "testtest"
+    rulesToSpawn:
+      - id: AccumulateMoney
+      - id: EnsureBlueSpace
+  - type: RandomMetadata
+    nameSegments:
+    - NamesBorg
+
+- type: entity
+  id: AccumulateMoney
+  parent: BaseGameRule
+  components:
+  - type: GameRule
+    minPlayers: 0
+  - type: AccumulateMoneyGoal
+  - type: ExpeditionGoalMetadata
+    goalName: "Обеспечьте финансы"
+    goalDescription: "Заработайте деняк"
+    icon:
+      sprite: /Textures/Interface/Alerts/pressure.rsi
+      state: lowpressure1
+    updateInterval: 1
+
+
+- type: entity
+  id: EnsureBlueSpace
+  parent: BaseGameRule
+  components:
+  - type: GameRule
+    minPlayers: 0
+  - type: EnsureBlueSpaceComms
+  - type: ExpeditionGoalMetadata
+    goalName: "Обеспечьте хуйню"
+    goalDescription: "Постройте реле"
+    icon:
+      sprite: /Textures/Interface/Alerts/pressure.rsi
+      state: lowpressure2
+    updateInterval: 1
+
