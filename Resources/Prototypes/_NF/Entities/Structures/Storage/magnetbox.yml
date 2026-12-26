@@ -139,8 +139,10 @@
       - RodMetal1
       - Sheet
       - CableCoil
+      - Pipe
       components:
       - ConstructionMaterials
+      - AtmosDevice
     blacklist:
       tags:
       - PrizeTicket
@@ -202,6 +204,7 @@
       tags:
       - Recyclable
       - Trash
+      - Cartridge
     maxItemSize: Huge # so you can pick up scrap chunks
 
 #region treasure box
@@ -238,6 +241,7 @@
           map: [ "enum.ToggleableVisuals.Layer" ]
           shader: unshaded
     - type: Storage
+      maxItemSize: Large
       whitelist:
         components:
           - NFTreasure

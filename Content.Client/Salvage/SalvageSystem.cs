@@ -11,12 +11,12 @@ using Robust.Shared.Player; // Frontier
 
 namespace Content.Client.Salvage;
 
-public sealed class SalvageSystem : SharedSalvageSystem
+public sealed partial class SalvageSystem : SharedSalvageSystem
 {
-    [Dependency] private readonly IPlayerManager _playerManager = default!;
-    [Dependency] private readonly ContentAudioSystem _audio = default!;
-    [Dependency] private readonly AudioSystem _audioSystem = default!; // Frontier
-    [Dependency] private readonly IConfigurationManager _cfg = default!; // Frontier
+    [Dependency] private IPlayerManager _playerManager = default!;
+    [Dependency] private ContentAudioSystem _audio = default!;
+    [Dependency] private AudioSystem _audioSystem = default!; // Frontier
+    [Dependency] private IConfigurationManager _cfg = default!; // Frontier
 
     const float SalvageExpeditionMinMusicVolume = -30f; // Frontier: expedition volume range
     const float SalvageExpeditionMaxMusicVolume = 3.0f; // Frontier: expedition volume range
@@ -106,4 +106,16 @@ public sealed class SalvageSystem : SharedSalvageSystem
         return ret;
     }
     // End Frontier: stop stream when destroying the expedition
+
+    // Frontier: resolve expedition comp
+    public override bool ResolveExpedition(EntityUid? uid, ref SharedSalvageExpeditionComponent? component)
+    {
+        if (component is not null)
+            return true;
+
+        TryComp<SalvageExpeditionComponent>(uid, out var localComp);
+        component = localComp;
+        return component != null;
+    }
+    // End Frontier
 }

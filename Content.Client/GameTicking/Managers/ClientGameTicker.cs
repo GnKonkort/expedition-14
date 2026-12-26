@@ -15,14 +15,14 @@ using Robust.Shared.Audio;
 namespace Content.Client.GameTicking.Managers
 {
     [UsedImplicitly]
-    public sealed class ClientGameTicker : SharedGameTicker
+    public sealed partial class ClientGameTicker : SharedGameTicker
     {
-        [Dependency] private readonly IStateManager _stateManager = default!;
-        [Dependency] private readonly IClientAdminManager _admin = default!;
-        [Dependency] private readonly IClyde _clyde = default!;
-        [Dependency] private readonly IUserInterfaceManager _userInterfaceManager = default!;
+        [Dependency] private IStateManager _stateManager = default!;
+        [Dependency] private IClientAdminManager _admin = default!;
+        [Dependency] private IClyde _clyde = default!;
+        [Dependency] private IUserInterfaceManager _userInterfaceManager = default!;
 
-        private Dictionary<NetEntity, StationJobInformation> _stationJobInformationList = new();
+        private Dictionary<NetEntity, StationJobInformation> _stationJobInformationList = new(); // Frontier
 
         [ViewVariables] public bool AreWeReady { get; private set; }
         [ViewVariables] public bool IsGameStarted { get; private set; }
@@ -33,10 +33,10 @@ namespace Content.Client.GameTicking.Managers
         [ViewVariables] public TimeSpan StartTime { get; private set; }
         [ViewVariables] public new bool Paused { get; private set; }
 
-        [ViewVariables] public IReadOnlyDictionary<NetEntity, StationJobInformation> StationJobInformationList => _stationJobInformationList;
-
-        // Frontier addition
+        // Frontier
         // Replaced StationNames with a getter that uses _stationJobInformationList
+
+        [ViewVariables] public IReadOnlyDictionary<NetEntity, StationJobInformation> StationJobInformationList => _stationJobInformationList;
         [ViewVariables]
         public IReadOnlyDictionary<NetEntity, string> StationNames =>
             _stationJobInformationList.ToDictionary(
@@ -44,6 +44,11 @@ namespace Content.Client.GameTicking.Managers
                 kvp => kvp.Value.StationName
             );
 
+        // [ViewVariables] public IReadOnlyDictionary<NetEntity, Dictionary<ProtoId<JobPrototype>, int?>> JobsAvailable => _jobsAvailable;
+        // [ViewVariables] public IReadOnlyDictionary<NetEntity, string> StationNames => _stationNames;
+        // End Frontier
+
+        public override IReadOnlyList<(TimeSpan, string)> AllPreviousGameRules => new List<(TimeSpan, string)>();
         public event Action? InfoBlobUpdated;
         public event Action? LobbyStatusUpdated;
         public event Action? LobbyLateJoinStatusUpdated;

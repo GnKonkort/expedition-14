@@ -54,7 +54,7 @@
           bounds: "-0.25,-0.48,0.25,0.48"
         density: 75
         mask:
-        - MachineMask
+        - CrateMask # Frontier: MachineMask<CrateMask this is so they can go under plastic flaps
         layer:
         - MachineLayer
   - type: EntityStorage
@@ -73,13 +73,13 @@
     thresholds:
     - trigger:
         !type:DamageTrigger
-        damage: 300
+        damage: 100
       behaviors:
         - !type:DoActsBehavior
           acts: [ "Destruction" ]
     - trigger:
         !type:DamageTrigger
-        damage: 150
+        damage: 50
       behaviors:
       - !type:DoActsBehavior
         acts: ["Destruction"]
@@ -170,13 +170,13 @@
     thresholds:
     - trigger:
         !type:DamageTrigger
-        damage: 300
+        damage: 100
       behaviors:
         - !type:DoActsBehavior
           acts: [ "Destruction" ]
     - trigger:
         !type:DamageTrigger
-        damage: 150
+        damage: 50
       behaviors:
       - !type:DoActsBehavior
         acts: ["Destruction"]
@@ -276,7 +276,7 @@
           bounds: "-0.25,-0.48,0.25,0.48"
         density: 350
         mask:
-        - MachineMask
+        - CrateMask # Frontier: MachineMask<CrateMask this is so they can go under plastic flaps
         layer:
         - MachineLayer
   - type: EntityStorage

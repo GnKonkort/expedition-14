@@ -13,13 +13,20 @@
 
   [color=#a4885c]Recommended Crew:[/color] 2-3
 
-  [color=#a4885c]Power Gen Type:[/color] Solar/Plasma
+  [color=#a4885c]Power Gen Type:[/color] Solar/Uranium
 
   # Shuttle Brief
 
   "A medium research shuttle designed for xenoarcheological studies."
 
   # Shuttle Functions
+
+<Box>
+  <GuideEntityEmbed Entity="ButtonFrameCautionSecurity" Caption="Bolt Exterior Airlocks"/>
+  <GuideEntityEmbed Entity="ButtonFrameCaution" Caption="Power Down Thrusters"/>
+  <GuideEntityEmbed Entity="ButtonFrameGrey" Caption="Toggle Shutters"/>
+  <GuideEntityEmbed Entity="ButtonFrameJanitor" Caption="Toggle Generator Power"/>
+</Box>
 
   # Science
 

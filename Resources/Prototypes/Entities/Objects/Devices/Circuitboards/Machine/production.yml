@@ -109,6 +109,8 @@
         GlassBeaker:
           amount: 2
           defaultPrototype: Beaker
+    - type: PirateBountyItem # Frontier
+      id: TechFabCircuitboard # Frontier
 
 - type: entity
   id: AmmoTechFabCircuitboard
@@ -125,6 +127,8 @@
         Manipulator: 1 # Frontier
       # stackRequirements: # Frontier
       #   Manipulator: 2 # Frontier
+    - type: PirateBountyItem # Frontier
+      id: TechFabCircuitboard # Frontier
 
 - type: entity
   id: MedicalTechFabCircuitboard
@@ -148,7 +152,7 @@
     - type: StealTarget
       stealGroup: MedicalTechFabCircuitboard
     - type: PirateBountyItem # Frontier
-      id: MedicalTechFabCircuitboard # Frontier
+      id: TechFabCircuitboard # Frontier
 
 - type: entity
   id: CircuitImprinterMachineCircuitboard
@@ -1285,6 +1289,20 @@
       Glass: 1
 
 - type: entity
+  parent: BaseMachineCircuitboard
+  id: SurveillanceCameraWirelessRouterXenoborgCircuitboard
+  name: xenoborg camera wireless router
+  description: A machine printed circuit board for a xenoborg camera wireless router.
+  components:
+  - type: Sprite
+    state: generic
+  - type: MachineBoard
+    prototype: SurveillanceCameraWirelessRouterXenoborg
+    stackRequirements:
+      Cable: 2
+      Glass: 1
+
+- type: entity
   id: SurveillanceWirelessCameraMovableCircuitboard
   parent: BaseMachineCircuitboard
   name: movable wireless camera board
@@ -1348,6 +1366,10 @@
           GlassBeaker:
             amount: 1
             defaultPrototype: Beaker
+    - type: Construction # Frontier
+      graph: DrinkDispenserBoard # Frontier
+      deconstructionTarget: null # Frontier
+      node: boozeDispenser # Frontier
 
 - type: entity
   id: CargoTelepadMachineCircuitboard
@@ -1399,6 +1421,10 @@
           GlassBeaker:
             amount: 1
             defaultPrototype: Beaker
+    - type: Construction # Frontier
+      graph: DrinkDispenserBoard # Frontier
+      deconstructionTarget: null # Frontier
+      node: sodaDispenser # Frontier
 
 - type: entity
   id: TelecomServerCircuitboard
@@ -1513,3 +1539,22 @@
       Steel: 2
       # Manipulator: 2 # Frontier
       Cable: 1
+
+- type: entity
+  parent: BaseMachineCircuitboard
+  id: SmartFridgeCircuitboard
+  name: SmartFridge machine board
+  description: A machine printed circuit board for a SmartFridge.
+  components:
+  - type: Sprite
+    state: service
+  - type: MachineBoard
+    prototype: SmartFridge
+    requirements:
+      Manipulator: 2
+    stackRequirements:
+      Glass: 5
+    tagRequirements:
+        GlassBeaker:
+          amount: 2
+          defaultPrototype: Beaker

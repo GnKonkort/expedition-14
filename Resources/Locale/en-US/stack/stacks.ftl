@@ -38,6 +38,10 @@ stack-hv-cable = {$amount ->
     *[other] HV cables
 }
 # End Frontier: caps
+stack-explosive-cord = {$amount ->
+    [1] explosive cord
+    *[other] explosive cords
+}
 stack-wood-plank = {$amount ->
     [1] wood plank
     *[other] wood planks
@@ -123,7 +127,7 @@ stack-brutepack = brutepack
 stack-bloodpack = bloodpack
 stack-medicated-suture = medicated-suture
 stack-regenerative-mesh = regenerative-mesh
-stack-micro-manipulator = modular machine part
+stack-micro-manipulator = manipulator
 stack-pancake = pancake
 stack-blueberry-pancake = blueberry pancake
 stack-chocolate-chip-pancake = chocolate chip pancake
@@ -236,6 +240,7 @@ stack-asteroid-astro-sand-floor = asteroid astro-sand floor
 stack-xeno-floor = xeno floor
 stack-xeno-steel = xeno steel tile
 stack-xeno-steel-corner = xeno steel corner tile
+stack-xenoborg = xenoborg tile
 stack-xeno-maint = xeno techmaint
 stack-dark-squiggly = dark steel squiggly tile
 stack-white-marble-floor = white marble floor

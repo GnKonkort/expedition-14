@@ -27,6 +27,8 @@
   - StationMapElectronics
   - WallmountSubstationElectronics
   - SMESAdvancedMachineCircuitboard
+  - NFScreenTimerElectronics
+  - IntercomElectronics
 
 - type: latheRecipePack
   id: NFEngineeringBoardsStatic
@@ -54,6 +56,10 @@
   id: NFEngineeringMaterialsStatic
   recipes:
   #- NFSheetRGlassProcessed
+  - NFSheetPaperFromWood
+  - NFSheetPaperFromCardboard
+  - NFMaterialCardboard1Processed
+  - PaperFromSheetPaper
   - NFSheetPGlass1Processed
   - NFSheetRPGlass1Processed
   - NFSheetPlasteel1Processed
@@ -73,6 +79,11 @@
   - JawsOfLife
   - BorgModuleRCD
   - BorgModuleAdvancedTool
+  - ShipyardRCD
+  - ShipyardRCDAmmo
+  - ClothingHandsGlovesColorYellow
+  - NFClothingEyesGlassesMeson
+  - NFClothingEyesGlassesMesonScanner
 
 - type: latheRecipePack
   id: NFEngineeringBoards
@@ -82,8 +93,18 @@
 - type: latheRecipePack
   id: NFEngineeringBoardsCircuitImprinter
   recipes:
+  - AlertsComputerCircuitboard
+  - AtmosMonitoringComputerCircuitboard
   - GasMiningDrillMachineCircuitboard
   - GaslockFrameMachineCircuitboard
+  - MaterialSiloMachineCircuitboard
+  - MiniStationAnchorCircuitboard
+  - NFHolopadGridMachineCircuitboard
+  - NFHolopadShipMachineCircuitboard
+  - PowerComputerCircuitboard
+  - SmallGyroscopeMachineCircuitboard
+  - SmallThrusterMachineCircuitboard
+  - SolarAssemblyFlatpack
 
 - type: latheRecipePack
   id: NFEngineering
@@ -93,6 +114,7 @@
   - ConstructionBagOfHolding
   - ClothingBeltChiefEngineer
   - ClothingShoesBootsMag
+  - NFClothingEyesGlassesMesonScanner
   # - FireExtinguisherBluespace # Delta-V
   - SuperCapacitorStockPart
   - SuperMatterBinStockPart

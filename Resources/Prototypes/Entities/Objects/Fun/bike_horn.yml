@@ -146,6 +146,19 @@
     castShadows: false
     color: "#ffca1b"
   - type: NFTreasure # Frontier
+  # Frontier - HONK STAMP
+  - type: Stamp
+    stampedName: stamp-component-stamped-name-honk
+    stampState: "paper_stamp-clown"
+    stampLargeIcon: "/Textures/_NF/Interface/Stamps/large_stamp-honk.png"
+    reapply: true
+    sound:
+      collection: BikeHorn
+  - type: UseDelay
+    delays:
+      stamp:
+        length: 1.0
+  # End Frontier
 
 - type: entity
   parent: BikeHorn
@@ -163,6 +176,8 @@
     sprite: Objects/Fun/bananiumhorn.rsi
     slots: [Belt]
     quickEquip: false
+  - type: UseDelay
+    delay: 3
   - type: EmitSoundOnUse
     sound:
       collection: BananiumHorn
@@ -236,3 +251,4 @@
       - MobMover
   - type: SpawnOnTrigger
     proto: EffectGravityPulse
+    predicted: true

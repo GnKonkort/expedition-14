@@ -244,6 +244,8 @@
       - id: BirdToyInstrument
       - id: MusicalLungInstrument
       - id: ReverseCymbalsInstrument
+      - id: NFPlushieLizardMusician # Frontier
+
 
 - type: entity
   id: CrateFunArtSupplies
@@ -428,6 +430,8 @@
       - id: ClothingShoesClownLarge
       - id: ClothingHeadHatMagician
       - id: BeachBall
+      - id: TennisBall
+        amount: 2
       - id: ClothingShoesSkates
       - id: RubberChicken
 

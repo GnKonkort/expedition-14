@@ -28,6 +28,11 @@
   - NFAmmunitionBoxPistol45
   - NFAmmunitionBoxPistol45Overpressure
   - NFAmmunitionBoxPistol45Rubber
+  - NFMagazineGrenadeEmpty
+  - NFShockNetGrenade
+  - NFGrenadeTearGas
+  - NFGrenadeFlash
+  - NFGrenadeEMP
 
 - type: latheRecipePack
   id: NfsdToolsStatic
@@ -36,6 +41,7 @@
   - ClothingOuterEVASuitPrisoner
   #- ClothingHeadHelmetEVALarge
   - ClothingEyesHudNfsd
+  - ClothingEyesHudNfsdMed
   - NFCombatKnife
   - NFFlash
   - NFForensicPad
@@ -52,13 +58,7 @@
   - NFClothingNeckCardNfsdWrit
   - NFBaseClothingNeckHolsterThighNfsd
   - NFBaseClothingNeckSheathThighNfsd
-
-- type: latheRecipePack
-  id: NfsdTargetsStatic
-  recipes:
-  - NFTargetClown
-  - NFTargetHuman
-  - NFTargetSyndicate
+  - JetpackNfsd
 
 - type: latheRecipePack
   id: NfsdWeaponsStatic
@@ -69,8 +69,10 @@
   - NFWeaponRevolverArgenti
   - NFWeaponPistolMk58
   - NFWeaponShotgunDoubleBarreled
+  - NFWeaponShotgunKammerer
   - NFWeaponRifleAssaultNovaliteC1
   - NFWeaponRifleAssaultGestio
+  - NFWeaponEnergyRifleAssaultLaserRepeater
   - WeaponPistolPollock
   - NFStunbaton
   - NFWeaponEnergyPistolDisabler
@@ -80,3 +82,13 @@
   recipes:
   - GyroscopeNfsdMachineCircuitboard
   - ThrusterNfsdMachineCircuitboard
+  - NFScreenTimerElectronics
+
+- type: latheRecipePack
+  id: NfsdReportingStatic
+  recipes:
+  - CassetteTape
+  - TapeRecorder
+  - ClothingNeckBodyCameraNFSD
+  - Gavel
+  - GavelBlock

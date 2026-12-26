@@ -72,6 +72,15 @@
       board: [ DoorElectronicsFrontierCommand ]
 
 - type: entity
+  parent: HighSecDoor
+  id: HighSecSyndicateLocked
+  suffix: Syndicate, Locked
+  components:
+  - type: ContainerFill
+    containers:
+      board: [ DoorElectronicsSyndicateAgent ]
+
+- type: entity
   parent: AirlockServiceLocked
   id: AirlockMailCarrierLocked
   suffix: Mail, Locked
@@ -292,6 +301,15 @@
   parent: AirlockMiningGlass
   id: AirlockMiningGlassPirateLocked
   suffix: Pirate, Glass, Locked
+  components:
+  - type: ContainerFill
+    containers:
+      board: [ DoorElectronicsPirate ]
+
+- type: entity
+  parent: AirlockMining
+  id: AirlockMiningPirateLocked
+  suffix: Pirate, Locked
   components:
   - type: ContainerFill
     containers:

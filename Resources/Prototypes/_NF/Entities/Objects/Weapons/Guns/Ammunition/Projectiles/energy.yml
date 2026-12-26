@@ -9,7 +9,7 @@
     impactEffect: BulletImpactEffectOrangeDisabler
     damage:
       types:
-        Heat: 8
+        Heat: 10
 
 # Assault Rifles / Carbines
 - type: entity
@@ -38,7 +38,18 @@
     impactEffect: BulletImpactEffectOrangeDisabler
     damage:
       types:
-        Heat: 12
+        Heat: 15
+
+- type: entity
+  id: NFBulletLaserRepeater
+  parent: NFBaseBulletLaser
+  categories: [ HideSpawnMenu ]
+  components:
+  - type: Projectile
+    impactEffect: BulletImpactEffectOrangeDisabler
+    damage:
+      types:
+        Heat: 12.5
 
 # Rifles
 - type: entity
@@ -50,7 +61,39 @@
     impactEffect: BulletImpactEffectOrangeDisabler
     damage:
       types:
-        Heat: 14
+        Heat: 17.5
+
+# Shotguns
+- type: entity
+  id: NFBulletLaserVeryLow
+  parent: NFBaseBulletLaser
+  categories: [ HideSpawnMenu ]
+  components:
+  - type: Projectile
+    impactEffect: BulletImpactEffectOrangeDisabler
+    damage:
+      types:
+        Heat: 7
+
+- type: entity
+  id: NFBulletLaserSpread
+  categories: [ HideSpawnMenu ]
+  parent: NFBulletLaserVeryLow
+  components:
+  - type: ProjectileSpread
+    proto: NFBulletLaserVeryLow
+    count: 5
+    spread: 30
+
+- type: entity
+  id: NFBulletLaserSpreadNarrow
+  categories: [ HideSpawnMenu ]
+  parent: NFBulletLaserSpread
+  components:
+  - type: ProjectileSpread
+    proto: NFBulletLaserVeryLow
+    count: 3
+    spread: 10
 
 #region Disabler bolts
 - type: entity
@@ -101,6 +144,17 @@
     forceSound: true
   - type: StaminaDamageOnCollide
     damage: 14
+    
+- type: entity
+  name: disabling laser barrage
+  id: NFBulletDisablerSpread
+  categories: [ HideSpawnMenu ]
+  parent: NFBulletDisablerLow
+  components:
+  - type: ProjectileSpread
+    proto: NFBulletDisablerLow
+    count: 3
+    spread: 10
 
 #region Kinetic bolts
 - type: entity
@@ -113,7 +167,7 @@
     impactEffect: BulletImpactEffectKinetic
     damage:
       types:
-        Blunt: 10
+        Blunt: 12.5
         Structural: 30
   - type: Ammo
     muzzleFlash: HitscanEffect
@@ -136,7 +190,7 @@
     impactEffect: BulletImpactEffectKinetic
     damage:
       types:
-        Blunt: 13
+        Blunt: 16.25
         Structural: 30
 
 - type: entity
@@ -155,7 +209,7 @@
     impactEffect: BulletImpactEffectKinetic
     damage:
       types:
-        Blunt: 18
+        Blunt: 22.5
         Structural: 30
   - type: PointLight
     color: "#ffffff"

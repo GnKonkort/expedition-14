@@ -12,9 +12,9 @@
       - !type:GenericStatusEffect
         key: Stutter
         component: ScrambledAccent
-      - !type:Drunk
-        slurSpeech: false
-        boozePower: 20
+      - !type:ModifyStatusEffect
+        effectProto: StatusEffectSlurred
+        time: 20.0
 
 - type: reagent
   id: Dylovene
@@ -104,14 +104,27 @@
   metabolisms:
     Medicine:
       effects:
-      - !type:GenericStatusEffect
-        key: Drunk
+      - !type:ModifyStatusEffect
+        effectProto: StatusEffectDrunk
         time: 6.0
         type: Remove
       - !type:HealthChange
         damage:
           types:
             Poison: -0.5
+      - !type:AdjustReagent # Frontier
+        conditions: # Frontier
+        - !type:ReagentThreshold # Frontier
+          reagent: Ethanol # Frontier
+          min: 1 # Frontier
+        reagent: Ethylredoxrazine # Frontier
+        amount: 4 # Frontier
+      - !type:ChemCleanBloodstream # Frontier
+        conditions: # Frontier
+        - !type:ReagentThreshold # Frontier
+          reagent: Ethanol # Frontier
+          min: 1 # Frontier
+        cleanseRate: 3 # Frontier
 
 - type: reagent
   id: Arithrazine
@@ -505,12 +518,12 @@
       - !type:AdjustTemperature
         conditions:
         - !type:Temperature
-          max: 293.15
+          max: 260.15 # Frontier 293.15<260.15
         amount: 100000 # thermal energy, not temperature!
       - !type:AdjustTemperature
         conditions:
         - !type:Temperature
-          min: 293.15
+          min: 360.15 # Frontier 293.15<360.15
         amount: -10000
       - !type:PopupMessage
         type: Local
@@ -644,11 +657,23 @@
   color: "#86caf7"
   metabolisms:
     Medicine:
+      metabolismRate: 0.1 # Frontier
       effects:
         - !type:CureZombieInfection
           conditions:
             - !type:ReagentThreshold
               min: 10
+        # Frontier begin
+        - !type:AdjustReagent
+            reagent: NFZombieBiteToxin
+            amount: -0.2
+        - !type:AdjustReagent
+          reagent: NorepinephricAcid
+          amount: 0.9
+          conditions:
+          - !type:ReagentThreshold
+            min: 30
+        # Frontier end
 
 - type: reagent
   id: AmbuzolPlus
@@ -666,6 +691,30 @@
           conditions:
             - !type:ReagentThreshold
               min: 5
+        # Frontier begin
+        - !type:HealthChange
+          damage:
+            types:
+              Poison: -1.5
+        - !type:AdjustReagent
+          reagent: NFZombieBiteToxin
+          amount: -1
+        - !type:PopupMessage
+          type: Local
+          visualType: Medium
+          messages: [ "generic-reagent-effect-nauseous" ]
+          probability: 0.08
+          conditions:
+          - !type:ReagentThreshold
+            min: 10
+        - !type:Emote
+          emote: Cough
+          probability: 0.1
+          conditions:
+          - !type:ReagentThreshold
+            min: 5
+
+        # Frontier end
 
 - type: reagent
   id: PulpedBananaPeel
@@ -800,16 +849,19 @@
       effects:
       - !type:HealthChange
         conditions:
-        - !type:TotalDamage
-          max: 50
+        - !type:MobStateCondition # no healing in crit so that dedicated single damage type meds can still have a niche.
+          mobstate: Alive
         damage:
           groups:
             Brute: -1
+            Burn: -1
+      - !type:HealthChange
+        conditions:
+        - !type:MobStateCondition
+          mobstate: Alive
+        damage:
           types:
-            Poison: -0.5 ##Should be about what it was when it healed the toxin group
-            Heat: -0.33
-            Shock: -0.33
-            Cold: -0.33
+            Poison: -0.5 # Same as what it was before the second coming of offmed
 
 - type: reagent
   id: Lipozine
@@ -839,6 +891,11 @@
     Medicine:
       effects:
       - !type:EvenHealthChange
+        # Frontier start
+        conditions:
+        - !type:MobStateCondition # no healing in crit so that dedicated single damage type meds can still have a niche.
+          mobstate: Alive
+        # Frontier end
         damage:
           Burn: -2
           Toxin: -2
@@ -1057,7 +1114,7 @@
         damage:
           types:
             Slash: -2 # 8 per u
-            Heat: 0.2 # 0.8 per u
+            #Heat: 0.2 # 0.8 per u # Frontier
       - !type:HealthChange
         conditions:
         - !type:ReagentThreshold
@@ -1082,7 +1139,7 @@
         damage:
           types:
             Piercing: -2.5 # 10 per u
-            Radiation: 0.05 # 0.2 per u, 3 for 15u
+            #Radiation: 0.05 # 0.2 per u, 3 for 15u # Frontier
       - !type:HealthChange
         conditions:
         - !type:ReagentThreshold
@@ -1132,9 +1189,11 @@
       - !type:SatiateThirst
         factor: 3
       - !type:HealthChange
+        # Frontier start
         conditions:
-        - !type:TotalDamage
-          max: 50
+        - !type:MobStateCondition # no healing in crit so that dedicated single damage type meds can still have a niche.
+          mobstate: Alive
+        # Frontier end
         damage:
           types:
             Blunt: -0.2
@@ -1147,9 +1206,11 @@
       - !type:SatiateThirst
         factor: 3
       - !type:HealthChange
+        # Frontier start
         conditions:
-        - !type:TotalDamage
-          max: 50
+        - !type:MobStateCondition # no healing in crit so that dedicated single damage type meds can still have a niche.
+          mobstate: Alive
+        # Frontier end
         damage:
           types:
             Blunt: -0.2
@@ -1231,7 +1292,7 @@
       - !type:HealthChange
         damage:
           types:
-            Shock: -4 # Frontier -4<-0.5 # 8 per u<5 per u
+            Shock: -4 # Frontier -1.5<-4 # 6 per u
       - !type:AdjustReagent
         reagent: Licoxide
         amount: -2
@@ -1248,7 +1309,7 @@
           min: 12
         damage:
           types:
-            Cold: 2 # Frontier: 2<1 # 4 per u
+            Cold: 2 # Frontier: 1<2 # 4 per u
       - !type:AdjustTemperature
         conditions:
         - !type:ReagentThreshold
@@ -1382,8 +1443,8 @@
         key: Jitter
         time: 2.0
         type: Remove
-      - !type:GenericStatusEffect
-        key: Drunk
+      - !type:ModifyStatusEffect
+        effectProto: StatusEffectDrunk
         time: 6.0
         type: Remove
       - !type:PopupMessage # we dont have sanity/mood so this will have to do

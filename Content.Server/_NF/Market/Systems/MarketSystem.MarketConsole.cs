@@ -2,16 +2,16 @@ using System.Linq;
 using Content.Server._NF.Cargo.Systems;
 using Content.Server._NF.Market.Components;
 using Content.Server._NF.Market.Extensions;
-using Content.Server.Storage.Components;
-using Content.Shared._NF.Market;
-using Content.Shared._NF.Market.BUI;
-using Content.Shared._NF.Market.Events;
-using Content.Shared._NF.Bank.Components;
 using Content.Shared.Containers.ItemSlots;
+using Content.Shared.Materials;
 using Content.Shared.Power;
 using Content.Shared.Stacks;
+using Content.Shared.Storage.Components;
 using Content.Shared.Storage;
-using Content.Shared.Materials;
+using Content.Shared._NF.Bank.Components;
+using Content.Shared._NF.Market.BUI;
+using Content.Shared._NF.Market.Events;
+using Content.Shared._NF.Market;
 using Robust.Shared.Prototypes;
 using Robust.Shared.Utility;
 
@@ -20,8 +20,8 @@ namespace Content.Server._NF.Market.Systems;
 
 public sealed partial class MarketSystem
 {
-    [Dependency] private readonly IComponentFactory _componentFactory = default!;
-    [Dependency] private readonly SharedMaterialStorageSystem _sharedMaterialStorageSystem = default!;
+    [Dependency] private IComponentFactory _componentFactory = default!;
+    [Dependency] private SharedMaterialStorageSystem _sharedMaterialStorageSystem = default!;
     private void InitializeConsole()
     {
         SubscribeLocalEvent<NFEntitySoldEvent>(OnEntitySoldEvent);
@@ -57,7 +57,7 @@ public sealed partial class MarketSystem
     }
 
     /// <summary>
-    /// Recursively updates/inserts an entity and everything it contains into the cargo market. 
+    /// Recursively updates/inserts an entity and everything it contains into the cargo market.
     /// </summary>
     /// <param name="market">The market data set that will store these entities.</param>
     /// <param name="sold">The entity to add.</param>

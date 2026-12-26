@@ -4,7 +4,6 @@
   name: assimilation sack
   description: Huh, an assimilation sack? How do I even know this?
   components:
-  - type: Timer
   - type: TimedSpawner
     prototypes:
     - SpawnMobAberrantFleshNewbornExpeditions
@@ -69,6 +68,6 @@
           collection: gib
       - !type:SpawnEntitiesBehavior
         spawn:
-          FoodMeat:
+          SpawnDungeonLootNpcAberrantFleshBoss:
             min: 1
-            max: 2
+            max: 1
