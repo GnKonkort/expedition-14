@@ -30,6 +30,7 @@ namespace Content.Client._Arcane.ERP.OrgansAppearance;
 /// ErpBreastBounceDisable / ErpBreastBounceDampen.
 /// Soft-chest principle: Body Soft Physics by SANGUO / Sideria
 /// (https://github.com/sanguodxj-byte/Bodyphysics). See docs/soft-body-deform/ATTRIBUTION.md.
+/// Signature check commit for the jiggle-physics branch.
 /// </summary>
 public sealed class ErpBreastBounceSystem : EntitySystem
 {
