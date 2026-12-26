@@ -12,6 +12,15 @@ public sealed partial class BreastBouncePreferences
     public const float DefaultBounce = 0.35f;
     public const float DefaultSideBounce = 0.25f;
 
+    /// <summary>Current default bounce is the ceiling. The slider cannot go higher.</summary>
+    public const float MaxBounce = DefaultBounce;
+
+    /// <summary>Current default side sway is the ceiling. The slider cannot go higher.</summary>
+    public const float MaxSideBounce = DefaultSideBounce;
+
+    /// <summary>Side sway at its ceiling reads as 75% of the bounce ceiling.</summary>
+    public const float SideDisplayCeiling = 0.75f;
+
     /// <summary>Master toggle for movement bounce.</summary>
     [DataField]
     public bool Enabled { get; set; } = true;
@@ -23,11 +32,11 @@ public sealed partial class BreastBouncePreferences
     [DataField]
     public bool EnabledInJumpsuit { get; set; } = true;
 
-    /// <summary>Vertical springiness while moving (0 = subtle, 1 = maximum).</summary>
+    /// <summary>Vertical springiness while moving (0 = subtle, <see cref="MaxBounce"/> = maximum).</summary>
     [DataField]
     public float Bounce { get; set; } = DefaultBounce;
 
-    /// <summary>Side-to-side sway while moving (0 = none, 1 = maximum). Defaults slightly below vertical.</summary>
+    /// <summary>Side-to-side sway while moving (0 = none, <see cref="MaxSideBounce"/> = maximum).</summary>
     [DataField]
     public float SideBounce { get; set; } = DefaultSideBounce;
 
@@ -66,9 +75,35 @@ public sealed partial class BreastBouncePreferences
         {
             Enabled = src.Enabled,
             EnabledInJumpsuit = src.EnabledInJumpsuit,
-            Bounce = Math.Clamp(float.IsFinite(src.Bounce) ? src.Bounce : DefaultBounce, 0f, 1f),
-            SideBounce = Math.Clamp(float.IsFinite(src.SideBounce) ? src.SideBounce : DefaultSideBounce, 0f, 1f),
+            Bounce = Math.Clamp(float.IsFinite(src.Bounce) ? src.Bounce : DefaultBounce, 0f, MaxBounce),
+            SideBounce = Math.Clamp(float.IsFinite(src.SideBounce) ? src.SideBounce : DefaultSideBounce, 0f, MaxSideBounce),
             Synchronized = src.Synchronized,
         };
+    }
+
+    public static int BouncePercent(float bounce)
+    {
+        var clamped = Math.Clamp(float.IsFinite(bounce) ? bounce : DefaultBounce, 0f, MaxBounce);
+        return (int) MathF.Round(clamped / MaxBounce * 100f);
+    }
+
+    public static int SideBouncePercent(float sideBounce)
+    {
+        var clamped = Math.Clamp(float.IsFinite(sideBounce) ? sideBounce : DefaultSideBounce, 0f, MaxSideBounce);
+        return (int) MathF.Round(clamped / MaxSideBounce * SideDisplayCeiling * 100f);
+    }
+
+    /// <summary>
+    /// Slider fraction mapped so the current ceiling stays the approved strength,
+    /// while 1% and 5% no longer sit on the same floor. Square root lifts the low
+    /// end enough for a small on-screen difference without raising the top.
+    /// </summary>
+    public static float Strength(float value, float max)
+    {
+        if (max <= 0f || !float.IsFinite(value))
+            return 0f;
+
+        var frac = Math.Clamp(value / max, 0f, 1f);
+        return frac <= 0f ? 0f : MathF.Sqrt(frac);
     }
 }

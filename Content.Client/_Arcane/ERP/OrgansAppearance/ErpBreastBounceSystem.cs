@@ -49,6 +49,7 @@ public sealed class ErpBreastBounceSystem : EntitySystem
     private const float DisplayScaleX = 0.028f;
     private const float MaxDisplayY = 0.055f;
     private const float MaxDisplayX = 0.028f;
+    private const float Pixel = 1f / 32f;
 
     [Dependency] private readonly SpriteSystem _sprite = default!;
     [Dependency] private readonly SharedTransformSystem _xform = default!;
@@ -171,13 +172,15 @@ public sealed class ErpBreastBounceSystem : EntitySystem
 
             var size = Math.Clamp(breastCfg.Size, 1, 4);
             var sizeNorm = size / 4f;
-            var bounceAmt = bounce.Bounce;
-            var sideAmt = bounce.SideBounce;
+            // Stored caps stay at the old defaults. Strength maps those caps to
+            // the current approved motion, and leaves 1% and 5% visibly apart.
+            var bounceAmt = BreastBouncePreferences.Strength(bounce.Bounce, BreastBouncePreferences.MaxBounce);
+            var sideAmt = BreastBouncePreferences.Strength(bounce.SideBounce, BreastBouncePreferences.MaxSideBounce);
 
-            var intensity = sizeNorm * (0.55f + bounceAmt * 1.8f);
+            var intensity = sizeNorm * 1.18f * bounceAmt;
             // Overlay must not permanently sag away from the suit hole.
-            var weight = jumpsuitMode ? 0f : sizeNorm * 0.7f * (0.25f + bounceAmt * 0.45f);
-            var floppiness = Math.Clamp(0.25f + bounceAmt * 0.55f, 0.15f, 0.85f);
+            var weight = jumpsuitMode ? 0f : sizeNorm * 0.7f * 0.4075f * bounceAmt;
+            var floppiness = Math.Clamp(0.18f + 0.2625f * bounceAmt, 0.15f, 0.85f);
 
             var walkSpeed = Math.Clamp(state.SmoothedVelocity.Length(), 0f, 6.5f);
             // Keep the stride near the spring's resonance so walk and sprint stay
@@ -190,8 +193,8 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             var sideView = breastDir is RsiDirection.East or RsiDirection.West;
             var yawRate = Math.Clamp(yawDelta / dt, -18f, 18f);
             var sag = jumpsuitMode
-                ? lieAmount * 0.28f * (0.55f + bounceAmt)
-                : weight + lieAmount * 0.34f * (0.5f + bounceAmt);
+                ? lieAmount * 0.28f * 0.90f * bounceAmt
+                : weight + lieAmount * 0.34f * 0.85f * bounceAmt;
 
             TickOne(
                 state,
@@ -208,6 +211,7 @@ public sealed class ErpBreastBounceSystem : EntitySystem
                 dt);
 
             TickTips(state, bounce.Synchronized, dt);
+            TickSouthSway(state, breastDir, walkSpeed, sideAmt, dt);
 
             foreach (var key in _layerKeyScratch)
             {
@@ -372,9 +376,10 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             ? Vector2.Normalize(rest.LengthSquared() > 0.0001f ? rest : new Vector2(0f, 1f))
             : new Vector2(0f, 1f);
 
-        // Sideways travel has to move the mass even at the default side-bounce slider.
+        // Sideways travel follows the side-bounce strength. At the ceiling this
+        // matches the previous default drive.
         var lateral = Math.Clamp(velPose.X, -6.5f, 6.5f);
-        var sideDrive = MathF.Max(sideAmt, 0.35f);
+        var sideDrive = 0.32f * sideAmt;
 
         var omega = 14.4f - floppiness * 3.6f;
         var zeta = 0.78f - floppiness * 0.10f;
@@ -440,12 +445,14 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         // Two periods that do not divide evenly keep the stride from repeating
         // as a perfect metronome. The free end still follows the body.
         var wave = MathF.Sin(phase) + 0.22f * MathF.Sin(phase * 2f - 0.55f);
-        var uneven = MathF.Sin(phase * 1.37f + sideSign * 0.7f);
+        var uneven = MathF.Sin(phase * 0.5f + sideSign * 0.9f);
         var gait = gaitAxis * (wave * 118f * bounceIntensity * speedNorm * fade);
-        gait.X += (MathF.Cos(phase) * 18f + uneven * 10f) * bounceIntensity * speedNorm * fade * sideDrive * sideSign;
-        // Strafing drags the mass sideways. The drive has to reach about a pixel,
-        // or only the tip shows any sideways shift.
-        gait.X += -lateral * 200f * bounceIntensity * sideDrive;
+        // Lateral gait stays small and slow. A full step-locked swing reads as a
+        // metronome, and the two breasts already offset each other.
+        gait.X += (MathF.Sin(phase * 0.5f + sideSign) * 7f + uneven * 3.5f) * bounceIntensity * speedNorm * fade * sideDrive * sideSign;
+        // Strafing still drags the mass, with the peak eased so a side step does
+        // not slam the overlay to the travel limit.
+        gait.X += -lateral * 92f * bounceIntensity * sideDrive;
 
         var inertia = -new Vector2(
             Math.Clamp(accel.X, -28f, 28f),
@@ -459,9 +466,9 @@ public sealed class ErpBreastBounceSystem : EntitySystem
 
         var stiffness = omega * omega;
         var damping = 2f * zeta * omega;
-        var omegaX = omega * 0.88f;
+        var omegaX = omega * 0.68f;
         var stiffnessX = omegaX * omegaX;
-        var dampingX = 2f * (zeta * 0.92f) * omegaX;
+        var dampingX = 2f * (zeta * 1.12f) * omegaX;
 
         var steps = Math.Clamp((int) MathF.Ceiling(dt / (1f / 80f)), 1, 5);
         var sdt = dt / steps;
@@ -475,7 +482,7 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             sim.BounceRot += sim.VelRot * sdt;
 
             SoftLimit(ref sim.BounceY, ref sim.VelY, -0.85f, 1.35f);
-            SoftLimit(ref sim.BounceX, ref sim.VelX, -0.95f, 0.95f);
+            SoftLimit(ref sim.BounceX, ref sim.VelX, -0.62f, 0.62f);
             SoftLimit(ref sim.BounceRot, ref sim.VelRot, -16f, 16f);
         }
 
@@ -504,6 +511,36 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             StepTip(ref state.TipLagX, ref state.TipVelX, state.Sim.PosX, 190f, 19f, sdt);
             StepTip(ref state.RightTipLagY, ref state.RightTipVelY, state.Right.PosY, rightStiffness, rightDamping, sdt);
             StepTip(ref state.RightTipLagX, ref state.RightTipVelX, state.Right.PosX, rightStiffness, rightDamping, sdt);
+        }
+    }
+
+    private static void TickSouthSway(EntityBounceState state, RsiDirection dir, float walkSpeed, float sideAmt, float dt)
+    {
+        // Whole-breast south sway lags the stride and returns through a slow spring,
+        // so the overlay eases west and east instead of tracking a fixed sine.
+        var fade = dir == RsiDirection.South
+            ? Math.Clamp((walkSpeed - 0.06f) / 0.62f, 0f, 1f) * sideAmt
+            : 0f;
+        var phase = state.WalkPhase;
+        // Half and quarter steps stay continuous across the phase wrap, and they
+        // do not reverse on every footfall.
+        var slow = MathF.Sin(phase * 0.5f + 0.7f);
+        var slower = MathF.Sin(phase * 0.25f + 1.9f);
+        var step = MathF.Sin(phase + 0.35f);
+        var wave = slow * 0.58f + slower * 0.30f + step * 0.12f;
+        var uneven = 0.74f + 0.26f * (0.5f + 0.5f * MathF.Sin(phase * 0.25f + 0.4f));
+        var target = wave * uneven * Pixel * 0.38f * fade;
+
+        const float omega = 4.8f;
+        const float zeta = 0.94f;
+        var stiffness = omega * omega;
+        var damping = 2f * zeta * omega;
+        var steps = Math.Clamp((int) MathF.Ceiling(dt / (1f / 80f)), 1, 5);
+        var sdt = dt / steps;
+        for (var i = 0; i < steps; i++)
+        {
+            state.SouthSwayVel += ((target - state.SouthSway) * stiffness - state.SouthSwayVel * damping) * sdt;
+            state.SouthSway += state.SouthSwayVel * sdt;
         }
     }
 
@@ -606,7 +643,8 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             jumpsuitMode,
             dir,
             floorPose,
-            lieAmount);
+            lieAmount,
+            dir == RsiDirection.South ? state.SouthSway : 0f);
     }
 
     private static BreastPhysicsSim AverageSim(EntityBounceState state)
@@ -651,8 +689,9 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             return false;
         }
 
-        ApplyVisual(uid, sprite, leftIdx, state.Sim, rest, false, sideAmt, jumpsuitMode, RsiDirection.South, floorPose, lieAmount);
-        ApplyVisual(uid, sprite, rightIdx, state.Right, rest, false, sideAmt, jumpsuitMode, RsiDirection.South, floorPose, lieAmount);
+        // Same stride offset on both halves so the whole breast shifts together.
+        ApplyVisual(uid, sprite, leftIdx, state.Sim, rest, false, sideAmt, jumpsuitMode, RsiDirection.South, floorPose, lieAmount, state.SouthSway);
+        ApplyVisual(uid, sprite, rightIdx, state.Right, rest, false, sideAmt, jumpsuitMode, RsiDirection.South, floorPose, lieAmount, state.SouthSway);
         state.PendingSplitDisposeLeft?.Dispose();
         state.PendingSplitDisposeRight?.Dispose();
         state.PendingSplitDisposeLeft = null;
@@ -1027,8 +1066,9 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         var sizeNorm = Math.Clamp(size, 1, 4) / 4f;
         // Overlay sway carries the bounce. Mesh deform only changes the shape,
         // so the travel stays under a pixel at the default slider.
-        var amp = (0.62f + sizeNorm * 0.55f) * (0.42f + bounce.Bounce * 0.55f);
-        var sideTravel = 0.4f + sideAmt * 0.45f;
+        var bounceStrength = BreastBouncePreferences.Strength(bounce.Bounce, BreastBouncePreferences.MaxBounce);
+        var amp = (0.62f + sizeNorm * 0.55f) * (0.6125f * bounceStrength);
+        var sideTravel = 0.5125f * sideAmt;
         // Rest is the settled sag. Pose is the motion away from that rest, so a
         // standing south view returns to the drawn sprite.
         var rest = floorPose * sag;
@@ -1196,7 +1236,8 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         bool jumpsuitMode,
         RsiDirection dir,
         Vector2 floorPose,
-        float lieAmount)
+        float lieAmount,
+        float southShift = 0f)
     {
         // Overlay sway is the original motion. Rest sag is subtracted so the
         // authored sprite stays put while standing still.
@@ -1205,8 +1246,18 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         var yScale = jumpsuitMode ? DisplayScaleY * 0.9f : DisplayScaleY;
         var maxY = jumpsuitMode ? MaxDisplayY * 0.85f : MaxDisplayY;
         var y = Math.Clamp(simY * yScale, -maxY, maxY);
-        var maxX = MaxDisplayX * (0.55f + sideAmt * 0.7f) * (jumpsuitMode ? 0.85f : 1f);
-        var x = Math.Clamp(simX * DisplayScaleX * 1.2f, -maxX, maxX);
+        var maxX = MaxDisplayX * 0.525f * sideAmt * (jumpsuitMode ? 0.85f : 1f);
+        var rawX = simX * DisplayScaleX * (sideView ? 0.92f : 0.78f);
+        // Ease into the travel limit so a side step does not clip to a hard stop.
+        var x = maxX * MathF.Tanh(rawX / MathF.Max(maxX, 0.0001f));
+        var rotX = x;
+        if (dir == RsiDirection.South)
+        {
+            // The whole south overlay still eases west and east. The sway is
+            // already lagged and well under a pixel, so it is added on top of
+            // the softer spring instead of being clamped to a full pixel.
+            x += southShift;
+        }
 
         // Floor lean stays in sprite space. Layer +Y is up, pose +Y is down.
         var lean = lieAmount * (jumpsuitMode ? 0.012f : 0.02f);
@@ -1229,7 +1280,7 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             scaleX = Math.Clamp(scaleX + lieAmount * 0.08f, 0.82f, 1.28f);
 
         var hang = (1f - scaleY) * (jumpsuitMode ? 0.012f : 0.018f);
-        var rotDeg = Math.Clamp(sim.Rot * 0.22f + x * 40f, jumpsuitMode ? -4.5f : -5.5f, jumpsuitMode ? 4.5f : 5.5f);
+        var rotDeg = Math.Clamp(sim.Rot * 0.22f + rotX * 40f, jumpsuitMode ? -4.5f : -5.5f, jumpsuitMode ? 4.5f : 5.5f);
         if (sideView)
             rotDeg *= 0.45f;
 
@@ -1250,6 +1301,8 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         state.Sim.Reset();
         state.Right.Reset();
         state.WalkPhase = 0f;
+        state.SouthSway = 0f;
+        state.SouthSwayVel = 0f;
         state.TipLagY = 0f;
         state.TipLagX = 0f;
         state.TipVelY = 0f;
@@ -1291,6 +1344,8 @@ internal sealed class EntityBounceState
     public readonly List<string> ActiveLayerKeys = [];
     public bool JumpsuitMode;
     public float WalkPhase;
+    public float SouthSway;
+    public float SouthSwayVel;
     public float LastYaw;
     public Vector2 LastVelocity;
     public Vector2 SmoothedVelocity;

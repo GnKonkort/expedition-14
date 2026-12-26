@@ -219,7 +219,7 @@ public sealed class ErpOrganSection : BoxContainer
 
         var bounceValue = new Label
         {
-            Text = $"{(int) MathF.Round(BreastBouncePreferences.DefaultBounce * 100f)}%",
+            Text = $"{BreastBouncePreferences.BouncePercent(BreastBouncePreferences.DefaultBounce)}%",
             MinWidth = 40,
             VAlign = Label.VAlignMode.Center,
         };
@@ -227,14 +227,14 @@ public sealed class ErpOrganSection : BoxContainer
         var bounceSlider = new Slider
         {
             MinValue = 0f,
-            MaxValue = 1f,
+            MaxValue = BreastBouncePreferences.MaxBounce,
             Value = BreastBouncePreferences.DefaultBounce,
             HorizontalExpand = true,
             MinWidth = 100,
         };
         bounceSlider.OnValueChanged += _ =>
         {
-            bounceValue.Text = $"{(int) MathF.Round(bounceSlider.Value * 100f)}%";
+            bounceValue.Text = $"{BreastBouncePreferences.BouncePercent(bounceSlider.Value)}%";
             NotifyBreastBounceChange();
         };
 
@@ -256,7 +256,7 @@ public sealed class ErpOrganSection : BoxContainer
 
         var sideValue = new Label
         {
-            Text = $"{(int) MathF.Round(BreastBouncePreferences.DefaultSideBounce * 100f)}%",
+            Text = $"{BreastBouncePreferences.SideBouncePercent(BreastBouncePreferences.DefaultSideBounce)}%",
             MinWidth = 40,
             VAlign = Label.VAlignMode.Center,
         };
@@ -264,14 +264,14 @@ public sealed class ErpOrganSection : BoxContainer
         var sideSlider = new Slider
         {
             MinValue = 0f,
-            MaxValue = 1f,
+            MaxValue = BreastBouncePreferences.MaxSideBounce,
             Value = BreastBouncePreferences.DefaultSideBounce,
             HorizontalExpand = true,
             MinWidth = 100,
         };
         sideSlider.OnValueChanged += _ =>
         {
-            sideValue.Text = $"{(int) MathF.Round(sideSlider.Value * 100f)}%";
+            sideValue.Text = $"{BreastBouncePreferences.SideBouncePercent(sideSlider.Value)}%";
             NotifyBreastBounceChange();
         };
 
@@ -308,8 +308,8 @@ public sealed class ErpOrganSection : BoxContainer
             EnabledInJumpsuit = _breastBounceControls.EnabledInJumpsuit.Pressed,
             // Dual-breast split deferred until dedicated L/R sprites exist.
             Synchronized = true,
-            Bounce = Math.Clamp(_breastBounceControls.Bounce.Value, 0f, 1f),
-            SideBounce = Math.Clamp(_breastBounceControls.SideBounce.Value, 0f, 1f),
+            Bounce = Math.Clamp(_breastBounceControls.Bounce.Value, 0f, BreastBouncePreferences.MaxBounce),
+            SideBounce = Math.Clamp(_breastBounceControls.SideBounce.Value, 0f, BreastBouncePreferences.MaxSideBounce),
         };
         OnPreferencesChanged?.Invoke(_prefs);
     }
@@ -470,9 +470,9 @@ public sealed class ErpOrganSection : BoxContainer
             _breastBounceControls.Enabled.Pressed = bounce.Enabled;
             _breastBounceControls.EnabledInJumpsuit.Pressed = bounce.EnabledInJumpsuit;
             _breastBounceControls.Bounce.SetValueWithoutEvent(bounce.Bounce);
-            _breastBounceControls.BounceLabel.Text = $"{(int) MathF.Round(bounce.Bounce * 100f)}%";
+            _breastBounceControls.BounceLabel.Text = $"{BreastBouncePreferences.BouncePercent(bounce.Bounce)}%";
             _breastBounceControls.SideBounce.SetValueWithoutEvent(bounce.SideBounce);
-            _breastBounceControls.SideBounceLabel.Text = $"{(int) MathF.Round(bounce.SideBounce * 100f)}%";
+            _breastBounceControls.SideBounceLabel.Text = $"{BreastBouncePreferences.SideBouncePercent(bounce.SideBounce)}%";
         }
     }
 
