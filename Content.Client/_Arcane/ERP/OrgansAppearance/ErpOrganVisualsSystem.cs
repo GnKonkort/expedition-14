@@ -269,10 +269,26 @@ public sealed class ErpOrganVisualsSystem : EntitySystem
         bool visible,
         Color color)
     {
-        // Single combined sprite for now. Dual L/R layers return when dedicated assets exist.
-        RemoveMappedLayer(ent, sprite, BreastLeftLayerKey);
-        RemoveMappedLayer(ent, sprite, BreastRightLayerKey);
+        // Combined sprite stays the authored source. Bounce may hide it on the front
+        // view and draw runtime left/right halves with their own physics.
         EnsureMappedLayer(ent, sprite, slotId, BreastLayerKey, new ResPath(rsiPath), stateName, color, visible, null);
+        if (!visible)
+        {
+            if (_sprite.LayerMapTryGet((ent, sprite), BreastLeftLayerKey, out var leftIdx, false))
+                _sprite.LayerSetVisible((ent, sprite), leftIdx, false);
+            if (_sprite.LayerMapTryGet((ent, sprite), BreastRightLayerKey, out var rightIdx, false))
+                _sprite.LayerSetVisible((ent, sprite), rightIdx, false);
+            return;
+        }
+
+        var splitVisible =
+            (_sprite.LayerMapTryGet((ent, sprite), BreastLeftLayerKey, out var splitLeft, false) && sprite[splitLeft].Visible) ||
+            (_sprite.LayerMapTryGet((ent, sprite), BreastRightLayerKey, out var splitRight, false) && sprite[splitRight].Visible);
+        if (splitVisible &&
+            _sprite.LayerMapTryGet((ent, sprite), BreastLayerKey, out var combinedIdx, false))
+        {
+            _sprite.LayerSetVisible((ent, sprite), combinedIdx, false);
+        }
     }
 
     private void RemoveMappedLayer(Entity<ErpOrganVisualsComponent> ent, SpriteComponent sprite, string layerKey)

@@ -10,11 +10,11 @@ using Content.Shared.Inventory;
 using Content.Shared.Tag;
 using Robust.Client.GameObjects;
 using Robust.Client.Graphics;
+using Robust.Client.Utility;
 using Robust.Shared.ContentPack;
 using Robust.Shared.Graphics.RSI;
 using Robust.Shared.Physics.Components;
 using Robust.Shared.Prototypes;
-using Robust.Shared.Random;
 using Robust.Shared.Utility;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
@@ -22,8 +22,9 @@ using SixLabors.ImageSharp.PixelFormats;
 namespace Content.Client._Arcane.ERP.OrgansAppearance;
 
 /// <summary>
-/// Breast bounce spring. Nude human breasts and the matching jumpsuit cloth
-/// overlay use UV mesh deformation. Other species still move the layer as a whole.
+/// Breast bounce spring. The breast overlay sways as a layer, with a softer
+/// mesh deform on top. Front view splits the pair into two independent masses.
+/// Other species still move the layer as a whole.
 /// Armor/hardsuits suppress by default. Worn items can also carry
 /// <see cref="ErpBreastBounceModifierComponent"/> or the tags
 /// ErpBreastBounceDisable / ErpBreastBounceDampen.
@@ -33,6 +34,10 @@ namespace Content.Client._Arcane.ERP.OrgansAppearance;
 public sealed class ErpBreastBounceSystem : EntitySystem
 {
     private const string BreastLayerKey = "erp_breasts";
+    private const string BreastLeftLayerKey = "erp_breasts_L";
+    private const string BreastRightLayerKey = "erp_breasts_R";
+    private const string JumpsuitLeftLayerKey = "erp_jumpsuit_breasts_L";
+    private const string JumpsuitRightLayerKey = "erp_jumpsuit_breasts_R";
     private const string OuterClothingSlot = "outerClothing";
     private const float DampenTagMultiplier = 0.4f;
 
@@ -47,7 +52,6 @@ public sealed class ErpBreastBounceSystem : EntitySystem
 
     [Dependency] private readonly SpriteSystem _sprite = default!;
     [Dependency] private readonly SharedTransformSystem _xform = default!;
-    [Dependency] private readonly IRobustRandom _random = default!;
     [Dependency] private readonly InventorySystem _inventory = default!;
     [Dependency] private readonly TagSystem _tag = default!;
     [Dependency] private readonly IEyeManager _eye = default!;
@@ -125,10 +129,45 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             var yawDelta = (float) (worldRot - new Angle(state.LastYaw)).Reduced().Theta;
             state.LastYaw = (float) worldRot.Theta;
 
-            var prevVel = state.LastVelocity;
-            var motion = Vector2.Lerp(state.LastVelocity, vel, 0.55f) * dt;
-            var accel = vel - prevVel;
-            state.LastVelocity = vel;
+            // Pose space: +X is sprite right, +Y is sprite down. Floor is screen-down,
+            // expressed in that space so lying and camera rotation still pull the mass down.
+            var draw = (worldRot + _eye.CurrentEye.Rotation + sprite.Rotation).Reduced();
+            var floorLocal = (-draw).RotateVec(new Vector2(0f, -1f));
+            var floorPose = new Vector2(floorLocal.X, -floorLocal.Y);
+            if (floorPose.LengthSquared() > 0.0001f)
+                floorPose = Vector2.Normalize(floorPose);
+            else
+                floorPose = new Vector2(0f, 1f);
+
+            var lieAmount = Math.Clamp(
+                MathF.Abs((float) sprite.Rotation.Reduced().Theta) / (MathF.PI * 0.5f),
+                0f,
+                1f);
+
+            // Prediction snaps make raw frame deltas jitter. Follow velocity, then
+            // take acceleration from that smoothed curve.
+            if (!state.HasMotionSample || (vel - state.SmoothedVelocity).LengthSquared() > 49f)
+            {
+                state.SmoothedVelocity = vel;
+                state.LastSmoothedVelocity = vel;
+                state.HasMotionSample = true;
+            }
+            else
+            {
+                var follow = 1f - MathF.Exp(-16f * dt);
+                state.LastSmoothedVelocity = state.SmoothedVelocity;
+                state.SmoothedVelocity = Vector2.Lerp(state.SmoothedVelocity, vel, follow);
+            }
+
+            if (state.SmoothedVelocity.LengthSquared() < 0.0016f)
+                state.SmoothedVelocity = Vector2.Zero;
+
+            var accelWorld = (state.SmoothedVelocity - state.LastSmoothedVelocity) / dt;
+            var accelLocal = (-draw).RotateVec(accelWorld);
+            var accel = new Vector2(accelLocal.X, -accelLocal.Y);
+            var velLocal = (-draw).RotateVec(state.SmoothedVelocity);
+            var velPose = new Vector2(velLocal.X, -velLocal.Y);
+            state.LastVelocity = state.SmoothedVelocity;
 
             var size = Math.Clamp(breastCfg.Size, 1, 4);
             var sizeNorm = size / 4f;
@@ -140,54 +179,55 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             var weight = jumpsuitMode ? 0f : sizeNorm * 0.7f * (0.25f + bounceAmt * 0.45f);
             var floppiness = Math.Clamp(0.25f + bounceAmt * 0.55f, 0.15f, 0.85f);
 
-            var walkSpeed = Math.Clamp(vel.Length(), 0f, 6.5f);
-            state.WalkPhase += dt * (4.8f + walkSpeed * 2.4f);
-
-            var vertVel = vel.Y;
-            if ((state.LastVertVel <= 0f && vertVel > 0.05f) ||
-                (state.LastVertVel < -0.05f && MathF.Abs(vertVel) < 0.02f))
-            {
-                state.RandomLean = _random.Next(2) == 0 ? -1 : 1;
-            }
-
-            state.LastVertVel = vertVel;
+            var walkSpeed = Math.Clamp(state.SmoothedVelocity.Length(), 0f, 6.5f);
+            // Keep the stride near the spring's resonance so walk and sprint stay
+            // on the same motion, with sprint simply driving it harder.
+            state.WalkPhase += dt * (8.6f + walkSpeed * 1.05f);
+            if (state.WalkPhase > MathF.PI * 64f)
+                state.WalkPhase -= MathF.PI * 64f;
 
             var breastDir = CurrentBreastDirection(xform);
             var sideView = breastDir is RsiDirection.East or RsiDirection.West;
-            var yawImpulse = -(yawDelta / 0.35f) * intensity;
+            var yawRate = Math.Clamp(yawDelta / dt, -18f, 18f);
+            var sag = jumpsuitMode
+                ? lieAmount * 0.28f * (0.55f + bounceAmt)
+                : weight + lieAmount * 0.34f * (0.5f + bounceAmt);
 
             TickOne(
-                state.Sim,
-                motion,
+                state,
                 accel,
+                velPose,
                 walkSpeed,
-                state.WalkPhase,
-                yawImpulse,
+                yawRate,
                 intensity,
-                weight,
+                floorPose * sag,
                 floppiness,
-                sideView ? 0f : sideAmt,
-                state.RandomLean,
+                sideAmt,
+                lieAmount,
+                bounce.Synchronized,
                 dt);
+
+            TickTips(state, bounce.Synchronized, dt);
 
             foreach (var key in _layerKeyScratch)
             {
                 if (!_sprite.LayerMapTryGet((uid, sprite), key, out var layerIdx, false))
                     continue;
 
-                if (TryApplyHumanMesh(uid, sprite, layerIdx, state, breastCfg.Size, bounce, sideAmt, dt, jumpsuitMode, breastDir, walkSpeed))
-                    continue;
-
-                if (state.MeshActive)
-                    RestoreMeshLayer(uid, sprite, layerIdx, state);
-
-                if (jumpsuitMode)
-                {
-                    ResetLayer(uid, sprite, layerIdx);
-                    continue;
-                }
-
-                ApplyVisual(uid, sprite, layerIdx, state.Sim, sideView, sideAmt, jumpsuitMode);
+                ApplyBounceLayer(
+                    uid,
+                    sprite,
+                    layerIdx,
+                    state,
+                    breastCfg.Size,
+                    bounce,
+                    sideAmt,
+                    jumpsuitMode,
+                    sideView,
+                    breastDir,
+                    floorPose,
+                    lieAmount,
+                    sag);
             }
         }
 
@@ -249,8 +289,15 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         var breastsCovered = visuals.CoveredSlots.Contains(ErpOrganSlots.Breasts);
         if (!breastsCovered)
         {
-            if (!_sprite.LayerMapTryGet((uid, sprite), BreastLayerKey, out var breastIdx, false) ||
-                !sprite[breastIdx].Visible)
+            if (!_sprite.LayerMapTryGet((uid, sprite), BreastLayerKey, out var breastIdx, false))
+                return false;
+
+            // Front split hides the combined layer. Bounce stays on while either
+            // half is still mapped.
+            var splitAlive =
+                _sprite.LayerMapTryGet((uid, sprite), BreastLeftLayerKey, out _, false) ||
+                _sprite.LayerMapTryGet((uid, sprite), BreastRightLayerKey, out _, false);
+            if (!sprite[breastIdx].Visible && !splitAlive)
                 return false;
 
             keysOut.Add(BreastLayerKey);
@@ -262,7 +309,13 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             return false;
 
         var key = stretch.BounceLayerKeyActive;
-        if (!_sprite.LayerMapTryGet((uid, sprite), key, out var idx, false) || !sprite[idx].Visible)
+        if (!_sprite.LayerMapTryGet((uid, sprite), key, out var idx, false))
+            return false;
+
+        var clothSplitAlive =
+            _sprite.LayerMapTryGet((uid, sprite), JumpsuitLeftLayerKey, out _, false) ||
+            _sprite.LayerMapTryGet((uid, sprite), JumpsuitRightLayerKey, out _, false);
+        if (!sprite[idx].Visible && !clothSplitAlive)
             return false;
 
         keysOut.Add(key);
@@ -282,7 +335,10 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             {
                 RestoreMeshLayer(uid, sprite, oldIdx, state);
                 ResetLayer(uid, sprite, oldIdx);
+                _sprite.LayerSetVisible((uid, sprite), oldIdx, true);
             }
+
+            HideSplitLayers(uid, sprite, state.JumpsuitMode);
 
             state.ActiveLayerKeys.RemoveAt(i);
         }
@@ -295,72 +351,497 @@ public sealed class ErpBreastBounceSystem : EntitySystem
     }
 
     private static void TickOne(
-        BreastPhysicsSim sim,
-        Vector2 motion,
+        EntityBounceState state,
         Vector2 accel,
+        Vector2 velPose,
         float walkSpeed,
-        float walkPhase,
-        float yawImpulse,
+        float yawRate,
         float bounceIntensity,
-        float breastWeight,
+        Vector2 rest,
         float floppiness,
         float sideAmt,
-        int leanSign,
+        float lieAmount,
+        bool synchronized,
         float dt)
     {
-        // Walk bounce follows planar speed so south, west, and east keep the same stride.
-        var targetY = breastWeight;
-        targetY += Math.Clamp(accel.Y, -8f, 8f) * bounceIntensity * 0.18f;
+        // Each breast is its own mass. A shared spring kept both cups on one line.
+        // Nude and cloth use the same drive so front-view travel matches.
+        var fade = Math.Clamp(walkSpeed / 0.45f, 0f, 1f);
+        var speedNorm = walkSpeed < 0.08f ? 0f : MathF.Min(1.85f, MathF.Pow(walkSpeed / 2.5f, 0.85f));
+        var gaitAxis = lieAmount > 0.35f
+            ? Vector2.Normalize(rest.LengthSquared() > 0.0001f ? rest : new Vector2(0f, 1f))
+            : new Vector2(0f, 1f);
 
-        var f2 = MathF.Max(1f, walkSpeed * walkSpeed);
-        targetY += MathF.Cos(walkPhase * 0.6662f + MathF.PI) * 0.45f * walkSpeed * 0.55f / f2 * bounceIntensity * 2.2f;
-        targetY += MathF.Sin(walkPhase) * walkSpeed * 0.085f * bounceIntensity;
-        targetY += MathF.Sin(walkPhase * 0.5f) * walkSpeed * 0.04f * bounceIntensity;
+        // Sideways travel has to move the mass even at the default side-bounce slider.
+        var lateral = Math.Clamp(velPose.X, -6.5f, 6.5f);
+        var sideDrive = MathF.Max(sideAmt, 0.35f);
 
-        var targetX = -yawImpulse / 10f * (0.35f + sideAmt * 0.65f);
-        targetX += motion.X * bounceIntensity * 4f * (0.25f + sideAmt * 0.75f);
-        targetX += Math.Clamp(accel.X, -8f, 8f) * bounceIntensity * 0.08f * (0.35f + sideAmt);
+        var omega = 14.4f - floppiness * 3.6f;
+        var zeta = 0.78f - floppiness * 0.10f;
+        // The other side runs a little slower, and a touch slower still when the
+        // profile asks for separate motion. The pair then never lands on one beat.
+        var phaseGap = synchronized ? 0.42f : 0.85f;
+        var rightOmegaScale = synchronized ? 0.94f : 0.86f;
 
-        var targetRot = yawImpulse * 0.85f;
-        targetRot += (motion.Y + motion.X * 0.35f) * bounceIntensity * 2.5f * leanSign;
+        StepMass(
+            state.Sim,
+            state.WalkPhase,
+            gaitAxis,
+            accel,
+            lateral,
+            walkSpeed,
+            yawRate,
+            bounceIntensity,
+            rest,
+            omega,
+            zeta,
+            sideDrive,
+            fade,
+            speedNorm,
+            1f,
+            dt);
+        StepMass(
+            state.Right,
+            state.WalkPhase + phaseGap,
+            gaitAxis,
+            accel,
+            lateral,
+            walkSpeed,
+            yawRate,
+            bounceIntensity,
+            rest,
+            omega * rightOmegaScale,
+            zeta * 0.96f,
+            sideDrive,
+            fade,
+            speedNorm,
+            -1f,
+            dt);
+    }
 
-        var percent = floppiness;
-        var bounceAmount = Math.Clamp(0.45f * (1f - percent) + 0.15f, 0.15f, 0.6f);
-        var delta = 2.25f - bounceAmount;
+    private static void StepMass(
+        BreastPhysicsSim sim,
+        float phase,
+        Vector2 gaitAxis,
+        Vector2 accel,
+        float lateral,
+        float walkSpeed,
+        float yawRate,
+        float bounceIntensity,
+        Vector2 rest,
+        float omega,
+        float zeta,
+        float sideDrive,
+        float fade,
+        float speedNorm,
+        float sideSign,
+        float dt)
+    {
+        // Two periods that do not divide evenly keep the stride from repeating
+        // as a perfect metronome. The free end still follows the body.
+        var wave = MathF.Sin(phase) + 0.22f * MathF.Sin(phase * 2f - 0.55f);
+        var uneven = MathF.Sin(phase * 1.37f + sideSign * 0.7f);
+        var gait = gaitAxis * (wave * 118f * bounceIntensity * speedNorm * fade);
+        gait.X += (MathF.Cos(phase) * 18f + uneven * 10f) * bounceIntensity * speedNorm * fade * sideDrive * sideSign;
+        // Strafing drags the mass sideways. The drive has to reach about a pixel,
+        // or only the tip shows any sideways shift.
+        gait.X += -lateral * 200f * bounceIntensity * sideDrive;
 
-        var distanceFromMin = MathF.Abs(sim.BounceY + 1.5f) * 0.5f;
-        var distanceFromMax = MathF.Abs(sim.BounceY - 2.65f) * 0.5f;
-        if (sim.BounceY < -0.5f)
-            targetY += distanceFromMin;
-        if (sim.BounceY > 2.5f)
-            targetY -= distanceFromMax;
+        var inertia = -new Vector2(
+            Math.Clamp(accel.X, -28f, 28f),
+            Math.Clamp(accel.Y, -28f, 28f)) * bounceIntensity * 0.28f;
 
-        targetY = Math.Clamp(targetY, -1.5f, 2.5f);
-        targetX = Math.Clamp(targetX, -1.2f, 1.2f);
-        targetRot = Math.Clamp(targetRot, -25f, 25f);
+        var turn = -yawRate * (0.55f + bounceIntensity * 1.35f) * (0.55f + sideDrive) * sideSign;
 
-        var tickScale = Math.Clamp(dt * 20f, 0.35f, 1.6f);
+        var driveY = CompressDrive(gait.Y + inertia.Y);
+        var driveX = CompressDrive(gait.X + inertia.X + turn);
+        var driveRot = yawRate * bounceIntensity * 0.7f * sideSign;
 
-        sim.VelY = Lerp(sim.VelY, (targetY - sim.BounceY) * delta, bounceAmount);
-        sim.BounceY += sim.VelY * percent * 1.1625f * tickScale;
+        var stiffness = omega * omega;
+        var damping = 2f * zeta * omega;
+        var omegaX = omega * 0.88f;
+        var stiffnessX = omegaX * omegaX;
+        var dampingX = 2f * (zeta * 0.92f) * omegaX;
 
-        sim.VelX = Lerp(sim.VelX, (targetX - sim.BounceX) * delta, bounceAmount);
-        sim.BounceX += sim.VelX * percent * tickScale;
+        var steps = Math.Clamp((int) MathF.Ceiling(dt / (1f / 80f)), 1, 5);
+        var sdt = dt / steps;
+        for (var i = 0; i < steps; i++)
+        {
+            sim.VelY += (driveY + (rest.Y - sim.BounceY) * stiffness - sim.VelY * damping) * sdt;
+            sim.BounceY += sim.VelY * sdt;
+            sim.VelX += (driveX + (rest.X - sim.BounceX) * stiffnessX - sim.VelX * dampingX) * sdt;
+            sim.BounceX += sim.VelX * sdt;
+            sim.VelRot += (driveRot + (0f - sim.BounceRot) * 86f - sim.VelRot * 16.5f) * sdt;
+            sim.BounceRot += sim.VelRot * sdt;
 
-        sim.VelRot = Lerp(sim.VelRot, (targetRot - sim.BounceRot) * delta, bounceAmount);
-        sim.BounceRot += sim.VelRot * percent * tickScale;
+            SoftLimit(ref sim.BounceY, ref sim.VelY, -0.85f, 1.35f);
+            SoftLimit(ref sim.BounceX, ref sim.VelX, -0.95f, 0.95f);
+            SoftLimit(ref sim.BounceRot, ref sim.VelRot, -16f, 16f);
+        }
 
         sim.PosY = sim.BounceY;
         sim.PosX = sim.BounceX;
         sim.Rot = sim.BounceRot;
+    }
 
-        if (sim.PosY < -0.45f)
-            sim.PosY = -0.45f;
-        if (sim.PosY > 1.15f)
+    private static float CompressDrive(float drive)
+        => drive / (1f + MathF.Abs(drive) / 150f);
+
+    private static void TickTips(EntityBounceState state, bool synchronized, float dt)
+    {
+        var steps = Math.Clamp((int) MathF.Ceiling(dt / (1f / 80f)), 1, 5);
+        var sdt = dt / steps;
+        // The tip hangs off its own root and arrives a couple of frames later.
+        // The right tip follows the right root, not the left tip.
+        const float tipStiffness = 210f;
+        const float tipDamping = 20f;
+        var rightStiffness = synchronized ? 198f : 176f;
+        var rightDamping = synchronized ? 19f : 17.5f;
+
+        for (var i = 0; i < steps; i++)
         {
-            sim.PosY = 1.15f;
-            sim.VelY = 0f;
+            StepTip(ref state.TipLagY, ref state.TipVelY, state.Sim.PosY, tipStiffness, tipDamping, sdt);
+            StepTip(ref state.TipLagX, ref state.TipVelX, state.Sim.PosX, 190f, 19f, sdt);
+            StepTip(ref state.RightTipLagY, ref state.RightTipVelY, state.Right.PosY, rightStiffness, rightDamping, sdt);
+            StepTip(ref state.RightTipLagX, ref state.RightTipVelX, state.Right.PosX, rightStiffness, rightDamping, sdt);
         }
+    }
+
+    private static void StepTip(ref float value, ref float velocity, float target, float stiffness, float damping, float dt)
+    {
+        velocity += ((target - value) * stiffness - velocity * damping) * dt;
+        value += velocity * dt;
+    }
+
+    private static void SoftLimit(ref float value, ref float velocity, float min, float max)
+    {
+        var yPad = MathF.Max(0.12f, (max - min) * 0.14f);
+
+        if (value > max - yPad && velocity > 0f)
+        {
+            var t = Math.Clamp((value - (max - yPad)) / yPad, 0f, 1f);
+            velocity *= 1f - t * 0.82f;
+        }
+        else if (value < min + yPad && velocity < 0f)
+        {
+            var t = Math.Clamp((min + yPad - value) / yPad, 0f, 1f);
+            velocity *= 1f - t * 0.82f;
+        }
+
+        if (value < min)
+        {
+            value = min;
+            if (velocity < 0f)
+                velocity = 0f;
+        }
+        else if (value > max)
+        {
+            value = max;
+            if (velocity > 0f)
+                velocity = 0f;
+        }
+    }
+
+    private void ApplyBounceLayer(
+        EntityUid uid,
+        SpriteComponent sprite,
+        int layerIdx,
+        EntityBounceState state,
+        int size,
+        BreastBouncePreferences bounce,
+        float sideAmt,
+        bool jumpsuitMode,
+        bool sideView,
+        RsiDirection dir,
+        Vector2 floorPose,
+        float lieAmount,
+        float sag)
+    {
+        var meshApplied = TryApplyHumanMesh(
+            uid,
+            sprite,
+            layerIdx,
+            state,
+            size,
+            bounce,
+            sideAmt,
+            jumpsuitMode,
+            dir,
+            floorPose,
+            lieAmount,
+            sag);
+
+        if (!meshApplied && state.MeshActive)
+            RestoreMeshLayer(uid, sprite, layerIdx, state);
+
+        var rest = floorPose * sag;
+        var splitSouth = dir == RsiDirection.South &&
+                         (meshApplied || UsesHumanBreastMesh(uid) || jumpsuitMode) &&
+                         TryPresentSouthSplit(
+                             uid,
+                             sprite,
+                             layerIdx,
+                             state,
+                             jumpsuitMode,
+                             rest,
+                             sideAmt,
+                             floorPose,
+                             lieAmount);
+
+        if (splitSouth)
+            return;
+
+        HideSplitLayers(uid, sprite, jumpsuitMode);
+        _sprite.LayerSetVisible((uid, sprite), layerIdx, true);
+
+        var sim = sideView ? state.Sim : AverageSim(state);
+        ApplyVisual(
+            uid,
+            sprite,
+            layerIdx,
+            sim,
+            rest,
+            sideView,
+            sideAmt,
+            jumpsuitMode,
+            dir,
+            floorPose,
+            lieAmount);
+    }
+
+    private static BreastPhysicsSim AverageSim(EntityBounceState state)
+    {
+        return new BreastPhysicsSim
+        {
+            PosX = (state.Sim.PosX + state.Right.PosX) * 0.5f,
+            PosY = (state.Sim.PosY + state.Right.PosY) * 0.5f,
+            VelY = (state.Sim.VelY + state.Right.VelY) * 0.5f,
+            Rot = state.Sim.Rot * 0.65f + (state.Right.PosY - state.Sim.PosY) * 8f,
+        };
+    }
+
+    private bool TryPresentSouthSplit(
+        EntityUid uid,
+        SpriteComponent sprite,
+        int sourceIdx,
+        EntityBounceState state,
+        bool jumpsuitMode,
+        Vector2 rest,
+        float sideAmt,
+        Vector2 floorPose,
+        float lieAmount)
+    {
+        if (!TryBuildSouthHalves(uid, sprite, sourceIdx, state, jumpsuitMode))
+            return false;
+
+        var leftKey = jumpsuitMode ? JumpsuitLeftLayerKey : BreastLeftLayerKey;
+        var rightKey = jumpsuitMode ? JumpsuitRightLayerKey : BreastRightLayerKey;
+        if (!EnsureSplitLayer(uid, sprite, sourceIdx, leftKey, state.SplitLeftTexture) ||
+            !EnsureSplitLayer(uid, sprite, sourceIdx, rightKey, state.SplitRightTexture))
+        {
+            return false;
+        }
+
+        _sprite.LayerSetVisible((uid, sprite), sourceIdx, false);
+        state.SplitActive = true;
+
+        if (!_sprite.LayerMapTryGet((uid, sprite), leftKey, out var leftIdx, false) ||
+            !_sprite.LayerMapTryGet((uid, sprite), rightKey, out var rightIdx, false))
+        {
+            return false;
+        }
+
+        ApplyVisual(uid, sprite, leftIdx, state.Sim, rest, false, sideAmt, jumpsuitMode, RsiDirection.South, floorPose, lieAmount);
+        ApplyVisual(uid, sprite, rightIdx, state.Right, rest, false, sideAmt, jumpsuitMode, RsiDirection.South, floorPose, lieAmount);
+        state.PendingSplitDisposeLeft?.Dispose();
+        state.PendingSplitDisposeRight?.Dispose();
+        state.PendingSplitDisposeLeft = null;
+        state.PendingSplitDisposeRight = null;
+        return true;
+    }
+
+    private bool TryBuildSouthHalves(
+        EntityUid uid,
+        SpriteComponent sprite,
+        int sourceIdx,
+        EntityBounceState state,
+        bool jumpsuitMode)
+    {
+        Image<Rgba32>? owned = null;
+        Image<Rgba32> frameSource;
+        if (state.MeshActive && state.WarpImage != null)
+        {
+            frameSource = state.WarpImage;
+        }
+        else if (TryGetSoftSheet(state, jumpsuitMode, out var sheet) ||
+                 TryCaptureAndGetSheet(uid, sprite, sourceIdx, state, jumpsuitMode, out sheet))
+        {
+            owned = ExtractDirectionFrame(sheet, RsiDirection.South);
+            frameSource = owned;
+        }
+        else
+        {
+            return false;
+        }
+
+        var cleavage = 15f;
+        if (state.EnvelopeState != null &&
+            BreastSoftEnvelope.TryGet(state.EnvelopeState, RsiDirection.South, out var envelope))
+        {
+            cleavage = envelope.CleavageX;
+        }
+
+        state.SplitLeftImage ??= new Image<Rgba32>(BreastSoftWarp.FrameSize, BreastSoftWarp.FrameSize);
+        state.SplitRightImage ??= new Image<Rgba32>(BreastSoftWarp.FrameSize, BreastSoftWarp.FrameSize);
+        SplitSouthFrame(frameSource, cleavage, state.SplitLeftImage, state.SplitRightImage);
+        owned?.Dispose();
+
+        var splitKey = HashCode.Combine(
+            state.LastPoseKey,
+            state.MeshActive,
+            (int) (cleavage * 10f),
+            jumpsuitMode,
+            state.SourceState);
+        if (state.SplitLeftTexture != null && state.SplitRightTexture != null && state.LastSplitKey == splitKey)
+            return true;
+
+        var previousLeft = state.SplitLeftTexture;
+        var previousRight = state.SplitRightTexture;
+        state.SplitLeftTexture = _clyde.LoadTextureFromImage(state.SplitLeftImage, "erp-breast-split-l");
+        state.SplitRightTexture = _clyde.LoadTextureFromImage(state.SplitRightImage, "erp-breast-split-r");
+        state.LastSplitKey = splitKey;
+        // Layers still point at the previous textures until EnsureSplitLayer swaps them.
+        state.PendingSplitDisposeLeft = previousLeft;
+        state.PendingSplitDisposeRight = previousRight;
+        return true;
+    }
+
+    private bool TryCaptureAndGetSheet(
+        EntityUid uid,
+        SpriteComponent sprite,
+        int layerIdx,
+        EntityBounceState state,
+        bool jumpsuitMode,
+        out Image<Rgba32> sheet)
+    {
+        sheet = null!;
+        var size = 2;
+        if (TryComp<ErpOrganVisualsComponent>(uid, out var visuals) &&
+            visuals.Organs.TryGetValue(ErpOrganSlots.Breasts, out var cfg))
+        {
+            size = cfg.Size;
+        }
+
+        return TryCaptureSoftSource(uid, sprite, layerIdx, state, size, jumpsuitMode) &&
+               TryGetSoftSheet(state, jumpsuitMode, out sheet);
+    }
+
+    private static Image<Rgba32> ExtractDirectionFrame(Image<Rgba32> sheet, RsiDirection dir)
+    {
+        var frame = new Image<Rgba32>(BreastSoftWarp.FrameSize, BreastSoftWarp.FrameSize);
+        var originX = ((int) dir % 2) * BreastSoftWarp.FrameSize;
+        var originY = ((int) dir / 2) * BreastSoftWarp.FrameSize;
+        var src = sheet.GetPixelSpan();
+        var dest = frame.GetPixelSpan();
+        var width = sheet.Width;
+        for (var y = 0; y < BreastSoftWarp.FrameSize; y++)
+        {
+            for (var x = 0; x < BreastSoftWarp.FrameSize; x++)
+                dest[y * BreastSoftWarp.FrameSize + x] = src[(originY + y) * width + originX + x];
+        }
+
+        return frame;
+    }
+
+    private static void SplitSouthFrame(
+        Image<Rgba32> frame,
+        float cleavageX,
+        Image<Rgba32> left,
+        Image<Rgba32> right)
+    {
+        var src = frame.GetPixelSpan();
+        var leftSpan = left.GetPixelSpan();
+        var rightSpan = right.GetPixelSpan();
+        leftSpan.Clear();
+        rightSpan.Clear();
+        var width = frame.Width;
+        // One pixel of overlap keeps the cleavage from opening a gap when the
+        // two halves move apart.
+        var leftMax = cleavageX + 0.55f;
+        var rightMin = cleavageX - 0.55f;
+
+        for (var y = 0; y < BreastSoftWarp.FrameSize; y++)
+        {
+            for (var x = 0; x < BreastSoftWarp.FrameSize; x++)
+            {
+                var pixel = src[y * width + x];
+                if (pixel.A == 0)
+                    continue;
+
+                var cx = x + 0.5f;
+                if (cx <= leftMax)
+                    leftSpan[y * BreastSoftWarp.FrameSize + x] = pixel;
+                if (cx >= rightMin)
+                    rightSpan[y * BreastSoftWarp.FrameSize + x] = pixel;
+            }
+        }
+    }
+
+    private bool EnsureSplitLayer(
+        EntityUid uid,
+        SpriteComponent sprite,
+        int sourceIdx,
+        string splitKey,
+        OwnedTexture? texture)
+    {
+        if (texture == null)
+            return false;
+
+        if (!_sprite.LayerMapTryGet((uid, sprite), splitKey, out var idx, false))
+        {
+            idx = _sprite.AddTextureLayer((uid, sprite), texture, sourceIdx + 1);
+            _sprite.LayerMapSet((uid, sprite), splitKey, idx);
+        }
+
+        _sprite.LayerSetTexture((uid, sprite), idx, texture);
+        _sprite.LayerSetColor((uid, sprite), idx, sprite[sourceIdx].Color);
+        _sprite.LayerSetVisible((uid, sprite), idx, true);
+        return true;
+    }
+
+    private void HideSplitLayers(EntityUid uid, SpriteComponent sprite, bool jumpsuitMode)
+    {
+        var leftKey = jumpsuitMode ? JumpsuitLeftLayerKey : BreastLeftLayerKey;
+        var rightKey = jumpsuitMode ? JumpsuitRightLayerKey : BreastRightLayerKey;
+        HideMappedLayer(uid, sprite, leftKey);
+        HideMappedLayer(uid, sprite, rightKey);
+        // The other clothing/nude pair must not stay on after a cover change.
+        HideMappedLayer(uid, sprite, jumpsuitMode ? BreastLeftLayerKey : JumpsuitLeftLayerKey);
+        HideMappedLayer(uid, sprite, jumpsuitMode ? BreastRightLayerKey : JumpsuitRightLayerKey);
+    }
+
+    private void HideMappedLayer(EntityUid uid, SpriteComponent sprite, string key)
+    {
+        if (_sprite.LayerMapTryGet((uid, sprite), key, out var idx, false))
+            _sprite.LayerSetVisible((uid, sprite), idx, false);
+    }
+
+    private void RemoveSplitLayers(EntityUid uid, SpriteComponent sprite)
+    {
+        RemoveMappedLayer(uid, sprite, BreastLeftLayerKey);
+        RemoveMappedLayer(uid, sprite, BreastRightLayerKey);
+        RemoveMappedLayer(uid, sprite, JumpsuitLeftLayerKey);
+        RemoveMappedLayer(uid, sprite, JumpsuitRightLayerKey);
+    }
+
+    private void RemoveMappedLayer(EntityUid uid, SpriteComponent sprite, string key)
+    {
+        if (!_sprite.LayerMapTryGet((uid, sprite), key, out var idx, false))
+            return;
+
+        _sprite.LayerSetVisible((uid, sprite), idx, false);
+        _sprite.LayerMapRemove((uid, sprite), key);
+        _sprite.RemoveLayer((uid, sprite), idx);
     }
 
     private bool TryApplyHumanMesh(
@@ -371,10 +852,11 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         int size,
         BreastBouncePreferences bounce,
         float sideAmt,
-        float dt,
         bool jumpsuitMode,
         RsiDirection dir,
-        float walkSpeed)
+        Vector2 floorPose,
+        float lieAmount,
+        float sag)
     {
         if (_softAssets == null)
             return false;
@@ -382,15 +864,17 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         if (!TryCaptureSoftSource(uid, sprite, layerIdx, state, size, jumpsuitMode))
             return false;
 
-        var pose = BuildSoftPose(state, dir, size, bounce, sideAmt, dt, jumpsuitMode);
-        // At rest the engine's RSI already picks the facing. Replacing it with a
-        // single warped frame made the nude breasts look stuck or wrong.
-        if (dir == RsiDirection.North || pose.Magnitude < 0.08f)
+        var pose = BuildSoftPose(state, dir, size, bounce, sideAmt, jumpsuitMode, floorPose, lieAmount, sag);
+        // Overlay sway carries the bounce. Mesh deform is a smaller shape change
+        // on top of that motion, so the rest cutoff can stay a little higher.
+        var restLimit = jumpsuitMode
+            ? (state.MeshActive ? 0.03f : 0.06f)
+            : (state.MeshActive ? 0.05f : 0.09f);
+        if (dir == RsiDirection.North || pose.Magnitude < restLimit)
         {
             if (state.MeshActive)
                 RestoreMeshLayer(uid, sprite, layerIdx, state);
 
-            ResetLayer(uid, sprite, layerIdx);
             return true;
         }
 
@@ -403,10 +887,10 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             return false;
         }
 
-        // Keep the tip on the breast edge. A wider envelope left the cloth outline
-        // with only a fraction of the tip travel, so the suit barely changed.
+        // Overlay cloth is already breast-only. A small expand keeps the stretched
+        // outline inside the mesh without reaching the arms.
         if (jumpsuitMode)
-            envelope = envelope.Expanded(1f);
+            envelope = envelope.Expanded(0.6f);
 
         state.WarpImage ??= new Image<Rgba32>(BreastSoftWarp.FrameSize, BreastSoftWarp.FrameSize);
         BreastSoftWarp.Warp(sheet, dir, envelope, pose, state.WarpImage);
@@ -418,8 +902,11 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             Quantize(pose.RightTip),
             Quantize(pose.LeftRoot),
             Quantize(pose.RightRoot),
-            (int) (pose.LeftRollRad * 1000f),
-            (int) (pose.LeftSquash * 1000f));
+            HashCode.Combine(
+                (int) (pose.LeftRollRad * 1000f),
+                (int) (pose.RightRollRad * 1000f),
+                (int) (pose.LeftSquash * 1000f),
+                (int) (pose.RightSquash * 1000f)));
 
         var layerLostTexture = sprite[layerIdx].RsiState.IsValid || state.WarpTexture == null;
         if (!state.MeshActive || state.LastPoseKey != poseKey || layerLostTexture)
@@ -432,7 +919,6 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             previous?.Dispose();
         }
 
-        ResetLayer(uid, sprite, layerIdx);
         state.MeshActive = true;
         return true;
     }
@@ -453,7 +939,7 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         {
             if (jumpsuitMode)
             {
-                if (!BreastSoftAssets.IsJumpsuitOverlayRsi(rsi.Path))
+                if (!IsJumpsuitBounceSource(uid, rsi.Path))
                     return false;
             }
             else if (!BreastSoftAssets.IsHumanBreastRsi(rsi.Path))
@@ -462,7 +948,7 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             }
 
             state.SourceRsi = rsi.Path;
-            state.SourceState = jumpsuitMode ? "equipped" : stateName;
+            state.SourceState = jumpsuitMode ? "breast" : stateName;
             state.EnvelopeState = jumpsuitMode ? BreastSoftAssets.SizeState(size) : stateName;
             return true;
         }
@@ -471,8 +957,18 @@ public sealed class ErpBreastBounceSystem : EntitySystem
             return false;
 
         return jumpsuitMode
-            ? BreastSoftAssets.IsJumpsuitOverlayRsi(state.SourceRsi)
+            ? IsJumpsuitBounceSource(uid, state.SourceRsi)
             : BreastSoftAssets.IsHumanBreastRsi(state.SourceRsi);
+    }
+
+    private bool IsJumpsuitBounceSource(EntityUid uid, ResPath path)
+    {
+        if (BreastSoftAssets.IsJumpsuitOverlayRsi(path))
+            return true;
+
+        return TryComp<ErpJumpsuitStretchComponent>(uid, out var stretch) &&
+               stretch.GeneratedRsiPath is { } generated &&
+               generated.Equals(path);
     }
 
     private bool TryGetSoftSheet(EntityBounceState state, bool jumpsuitMode, out Image<Rgba32> sheet)
@@ -523,71 +1019,118 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         int size,
         BreastBouncePreferences bounce,
         float sideAmt,
-        float dt,
-        bool jumpsuitMode)
+        bool jumpsuitMode,
+        Vector2 floorPose,
+        float lieAmount,
+        float sag)
     {
-        var follow = 1f - MathF.Exp(-dt * 11f);
-        state.TipLagY = Lerp(state.TipLagY, state.Sim.PosY, follow);
-        state.TipLagX = Lerp(state.TipLagX, state.Sim.PosX, follow);
-
         var sizeNorm = Math.Clamp(size, 1, 4) / 4f;
-        var amp = (1.05f + sizeNorm * 1.15f) * (0.5f + bounce.Bounce * 0.95f);
-        // Suit cloth is a flat fill, so only the outline shows the motion.
-        // Give the clothed tips enough travel to move that outline by whole pixels.
-        if (jumpsuitMode)
-            amp *= 1.85f;
-        var tipY = Math.Clamp(state.TipLagY * amp, -2.55f, 2.55f);
-        var rootY = Math.Clamp(state.Sim.PosY * amp * 0.36f, -1.2f, 1.2f);
-        var tipX = Math.Clamp(state.TipLagX * amp * (0.28f + sideAmt * 0.55f), -1.9f, 1.9f);
-        var rootX = Math.Clamp(state.Sim.PosX * amp * 0.2f * sideAmt, -0.8f, 0.8f);
-        var squash = Math.Clamp(state.Sim.PosY / 1.5f, -1f, 1f);
-        var roll = Math.Clamp(state.Sim.Rot, -25f, 25f) * (MathF.PI / 180f) * 0.045f;
+        // Overlay sway carries the bounce. Mesh deform only changes the shape,
+        // so the travel stays under a pixel at the default slider.
+        var amp = (0.62f + sizeNorm * 0.55f) * (0.42f + bounce.Bounce * 0.55f);
+        var sideTravel = 0.4f + sideAmt * 0.45f;
+        // Rest is the settled sag. Pose is the motion away from that rest, so a
+        // standing south view returns to the drawn sprite.
+        var rest = floorPose * sag;
+        var leftTipY = Math.Clamp((state.TipLagY - rest.Y) * amp, -1.15f, 1.15f);
+        var rightTipY = Math.Clamp((state.RightTipLagY - rest.Y) * amp, -1.15f, 1.15f);
+        var leftSquash = Math.Clamp((state.TipLagY - rest.Y) / 1.35f, -1f, 1f);
+        var rightSquash = Math.Clamp((state.RightTipLagY - rest.Y) / 1.35f, -1f, 1f);
+        var leftRoll = Math.Clamp(state.Sim.Rot, -25f, 25f) * (MathF.PI / 180f) * 0.06f;
+        var rightRoll = Math.Clamp(state.Right.Rot, -25f, 25f) * (MathF.PI / 180f) * 0.06f;
 
         var pose = new BreastSoftPose { South = dir == RsiDirection.South };
 
         if (dir == RsiDirection.South)
         {
-            // Front view is only a few pixels tall, so give the tips a bit more travel.
-            var southTipY = Math.Clamp(tipY * 1.18f, -2.7f, 2.7f);
-            var southTipX = Math.Clamp(tipX + state.TipLagY * amp * 0.12f, -1.9f, 1.9f);
-            pose.LeftRoot = new Vector2(rootX, rootY);
-            pose.RightRoot = new Vector2(rootX, rootY);
-            pose.LeftTip = new Vector2(southTipX, southTipY);
-            pose.RightTip = bounce.Synchronized
-                ? pose.LeftTip
-                : new Vector2(southTipX * 0.82f, southTipY * 0.9f);
-            pose.LeftRollRad = roll;
-            pose.RightRollRad = bounce.Synchronized ? roll : -roll * 0.85f;
-            pose.LeftSquash = squash;
-            pose.RightSquash = bounce.Synchronized ? squash : squash * 0.9f;
+            // South keeps the pose from before the two later edits. The spring
+            // drive is shared with the side views, so south sideways travel is
+            // scaled back to the earlier drive.
+            const float southLateral = 16f / 200f;
+            var southRootY = Math.Clamp((state.Sim.PosY - rest.Y) * amp * 0.18f, -0.45f, 0.45f);
+            var southRootRightY = Math.Clamp((state.Right.PosY - rest.Y) * amp * 0.18f, -0.45f, 0.45f);
+            var southRootX = Math.Clamp((state.Sim.PosX - rest.X) * amp * 0.22f * southLateral, -0.35f, 0.35f);
+            var southRootRightX = Math.Clamp((state.Right.PosX - rest.X) * amp * 0.22f * southLateral, -0.35f, 0.35f);
+            var southTipX = Math.Clamp((state.TipLagX - rest.X) * amp * sideTravel * southLateral, -0.85f, 0.85f);
+            var southTipRightX = Math.Clamp((state.RightTipLagX - rest.X) * amp * sideTravel * southLateral, -0.85f, 0.85f);
+            var southLeftY = Math.Clamp(leftTipY * 1.12f, -1.2f, 1.2f);
+            var southRightY = Math.Clamp(rightTipY * 1.12f, -1.2f, 1.2f);
+            var southLeftX = Math.Clamp(southTipX + (state.TipLagY - rest.Y) * amp * 0.05f, -0.85f, 0.85f);
+            var southRightX = Math.Clamp(southTipRightX + (state.RightTipLagY - rest.Y) * amp * 0.05f, -0.85f, 0.85f);
+
+            // On the back, looking up: the mass spreads outward and flattens.
+            if (lieAmount > 0.01f)
+            {
+                var spread = lieAmount * (0.28f + sizeNorm * 0.22f);
+                var flatten = 1f - lieAmount * 0.38f;
+                southLeftX = Math.Clamp(southLeftX - spread, -0.95f, 0.95f);
+                southRightX = Math.Clamp(southRightX + spread, -0.95f, 0.95f);
+                southLeftY *= flatten;
+                southRightY *= flatten;
+                leftSquash += lieAmount * 0.55f;
+                rightSquash += lieAmount * 0.5f;
+            }
+
+            pose.LeftRoot = new Vector2(southRootX, southRootY);
+            pose.RightRoot = new Vector2(southRootRightX, southRootRightY);
+            pose.LeftTip = new Vector2(southLeftX, southLeftY);
+            pose.RightTip = new Vector2(southRightX, southRightY);
+            pose.LeftRollRad = leftRoll;
+            pose.RightRollRad = bounce.Synchronized ? rightRoll : -rightRoll;
+            pose.LeftSquash = leftSquash;
+            pose.RightSquash = rightSquash;
             return pose;
         }
 
         // Side view: +X on the east frame points away from the chest wall.
         // West uses the same magnitudes on the mirrored silhouette.
+        // Both side views use the same mass. The east profile then follows the
+        // west profile instead of the slower right spring.
+        var sideSim = state.Sim;
+        var sideTipLagY = state.TipLagY - rest.Y;
+        var sideTipLagX = state.TipLagX - rest.X;
+        var sidePosX = sideSim.PosX - rest.X;
+        var sidePosY = sideSim.PosY - rest.Y;
         var outward = dir == RsiDirection.East ? 1f : -1f;
-        var sideY = Math.Clamp(tipY * 1.08f, -2.55f, 2.55f);
-        var tipForward = Math.Clamp(sideY * 0.55f + tipX * 0.45f * outward + state.Sim.PosX * amp * 0.2f * outward, -2.1f, 2.1f);
-        var rootForward = tipForward * 0.32f;
-        var sideRoot = new Vector2(rootForward * outward, rootY);
+        var sideY = Math.Clamp(sideTipLagY * amp * 1.05f, -1.15f, 1.15f);
+        var tipForward = Math.Clamp(
+            sideY * 0.36f + sideTipLagX * amp * sideTravel * 0.55f * outward + sidePosX * amp * 0.18f * outward,
+            -0.95f,
+            0.95f);
+        var sideSquash = Math.Clamp(sideTipLagY / 1.35f, -1f, 1f);
+        var sideRootY = Math.Clamp(sidePosY * amp * 0.42f, -0.7f, 0.7f);
+
+        // On the side, looking toward the floor: lean and compress toward the floor.
+        if (lieAmount > 0.01f)
+        {
+            var lean = lieAmount * (0.4f + sizeNorm * 0.18f);
+            sideY = Math.Clamp(sideY + floorPose.Y * lean, -1.15f, 1.15f);
+            tipForward = Math.Clamp(tipForward + floorPose.X * lean * outward, -0.95f, 0.95f);
+            sideSquash += lieAmount * 0.4f;
+        }
+
+        var rootForward = tipForward * 0.78f;
+        var sideRoot = new Vector2(rootForward * outward, sideRootY);
         var sideTip = new Vector2(tipForward * outward, sideY);
 
         if (dir == RsiDirection.East)
         {
             pose.RightRoot = sideRoot;
             pose.RightTip = sideTip;
+            pose.RightSquash = sideSquash;
         }
         else
         {
             pose.LeftRoot = sideRoot;
             pose.LeftTip = sideTip;
+            pose.LeftSquash = sideSquash;
         }
 
         return pose;
     }
 
     private static int Quantize(Vector2 value)
-        => ((int) MathF.Round(value.X * 20f) * 397) ^ (int) MathF.Round(value.Y * 20f);
+        => ((int) MathF.Round(value.X * 40f) * 397) ^ (int) MathF.Round(value.Y * 40f);
 
     private void RestoreMeshLayer(EntityUid uid, SpriteComponent sprite, int layerIdx, EntityBounceState state)
     {
@@ -612,7 +1155,11 @@ public sealed class ErpBreastBounceSystem : EntitySystem
 
             RestoreMeshLayer(uid, sprite, idx, state);
             ResetLayer(uid, sprite, idx);
+            _sprite.LayerSetVisible((uid, sprite), idx, true);
         }
+
+        RemoveSplitLayers(uid, sprite);
+        state.SplitActive = false;
     }
 
     private static void DisposeMesh(EntityBounceState state)
@@ -622,6 +1169,20 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         state.WarpImage?.Dispose();
         state.WarpImage = null;
         state.MeshActive = false;
+        state.SplitLeftTexture?.Dispose();
+        state.SplitLeftTexture = null;
+        state.SplitRightTexture?.Dispose();
+        state.SplitRightTexture = null;
+        state.PendingSplitDisposeLeft?.Dispose();
+        state.PendingSplitDisposeLeft = null;
+        state.PendingSplitDisposeRight?.Dispose();
+        state.PendingSplitDisposeRight = null;
+        state.SplitLeftImage?.Dispose();
+        state.SplitLeftImage = null;
+        state.SplitRightImage?.Dispose();
+        state.SplitRightImage = null;
+        state.SplitActive = false;
+        state.LastSplitKey = 0;
     }
 
     private void ApplyVisual(
@@ -629,38 +1190,53 @@ public sealed class ErpBreastBounceSystem : EntitySystem
         SpriteComponent sprite,
         int layerIdx,
         BreastPhysicsSim sim,
+        Vector2 rest,
         bool sideView,
         float sideAmt,
-        bool jumpsuitMode)
+        bool jumpsuitMode,
+        RsiDirection dir,
+        Vector2 floorPose,
+        float lieAmount)
     {
-        // Breast overlay is cloth-only — full spring is fine; body suit never moves.
+        // Overlay sway is the original motion. Rest sag is subtracted so the
+        // authored sprite stays put while standing still.
+        var simY = sim.PosY - rest.Y;
+        var simX = sim.PosX - rest.X;
         var yScale = jumpsuitMode ? DisplayScaleY * 0.9f : DisplayScaleY;
         var maxY = jumpsuitMode ? MaxDisplayY * 0.85f : MaxDisplayY;
-        var y = Math.Clamp(sim.PosY * yScale, -maxY, maxY);
-        var maxX = sideView
-            ? (jumpsuitMode ? 0.008f : 0.01f)
-            : MaxDisplayX * (0.4f + sideAmt * 0.6f) * (jumpsuitMode ? 0.85f : 1f);
-        var x = sideView ? 0f : Math.Clamp(sim.PosX * DisplayScaleX, -maxX, maxX);
+        var y = Math.Clamp(simY * yScale, -maxY, maxY);
+        var maxX = MaxDisplayX * (0.55f + sideAmt * 0.7f) * (jumpsuitMode ? 0.85f : 1f);
+        var x = Math.Clamp(simX * DisplayScaleX * 1.2f, -maxX, maxX);
 
-        var strain = Math.Clamp(sim.PosY / 1.5f, -1f, 1f);
+        // Floor lean stays in sprite space. Layer +Y is up, pose +Y is down.
+        var lean = lieAmount * (jumpsuitMode ? 0.012f : 0.02f);
+        x += floorPose.X * lean;
+        y += floorPose.Y * lean;
+
+        var strain = Math.Clamp(simY / 1.5f, -1f, 1f);
         var rate = Math.Clamp(sim.VelY / 3f, -1f, 1f);
         var squashAmt = jumpsuitMode ? 0.08f : 0.12f;
         var rateAmt = jumpsuitMode ? 0.04f : 0.06f;
         var squash = strain * squashAmt + rate * rateAmt;
+        if (lieAmount > 0.01f && dir == RsiDirection.South)
+            squash += lieAmount * 0.1f;
+        else if (lieAmount > 0.01f && sideView)
+            squash += lieAmount * 0.08f;
+
         var scaleY = Math.Clamp(1f - squash, jumpsuitMode ? 0.86f : 0.78f, jumpsuitMode ? 1.14f : 1.22f);
         var scaleX = Math.Clamp(1f / Math.Max(scaleY, 0.7f), jumpsuitMode ? 0.88f : 0.82f, jumpsuitMode ? 1.16f : 1.28f);
+        if (lieAmount > 0.01f && dir == RsiDirection.South)
+            scaleX = Math.Clamp(scaleX + lieAmount * 0.08f, 0.82f, 1.28f);
 
         var hang = (1f - scaleY) * (jumpsuitMode ? 0.012f : 0.018f);
-        var rotDeg = sideView
-            ? 0f
-            : Math.Clamp(sim.Rot * 0.22f + x * 40f, jumpsuitMode ? -4f : -5f, jumpsuitMode ? 4f : 5f);
+        var rotDeg = Math.Clamp(sim.Rot * 0.22f + x * 40f, jumpsuitMode ? -4.5f : -5.5f, jumpsuitMode ? 4.5f : 5.5f);
+        if (sideView)
+            rotDeg *= 0.45f;
 
         _sprite.LayerSetOffset((uid, sprite), layerIdx, new Vector2(x, -y - hang));
         _sprite.LayerSetScale((uid, sprite), layerIdx, new Vector2(scaleX, scaleY));
         _sprite.LayerSetRotation((uid, sprite), layerIdx, Angle.FromDegrees(rotDeg));
     }
-
-    private static float Lerp(float a, float b, float t) => a + (b - a) * Math.Clamp(t, 0f, 1f);
 
     private void ClearEntity(EntityUid uid, SpriteComponent sprite)
     {
@@ -669,11 +1245,22 @@ public sealed class ErpBreastBounceSystem : EntitySystem
 
         RestoreLayers(uid, sprite, state);
         DisposeMesh(state);
+        RemoveSplitLayers(uid, sprite);
 
         state.Sim.Reset();
+        state.Right.Reset();
         state.WalkPhase = 0f;
         state.TipLagY = 0f;
         state.TipLagX = 0f;
+        state.TipVelY = 0f;
+        state.TipVelX = 0f;
+        state.RightTipLagY = 0f;
+        state.RightTipLagX = 0f;
+        state.RightTipVelY = 0f;
+        state.RightTipVelX = 0f;
+        state.SmoothedVelocity = Vector2.Zero;
+        state.LastSmoothedVelocity = Vector2.Zero;
+        state.HasMotionSample = false;
         state.ActiveLayerKeys.Clear();
         _states.Remove(uid);
     }
@@ -700,15 +1287,23 @@ public sealed class ErpBreastBounceSystem : EntitySystem
 internal sealed class EntityBounceState
 {
     public readonly BreastPhysicsSim Sim = new();
+    public readonly BreastPhysicsSim Right = new();
     public readonly List<string> ActiveLayerKeys = [];
     public bool JumpsuitMode;
     public float WalkPhase;
     public float LastYaw;
-    public float LastVertVel;
-    public int RandomLean = 1;
     public Vector2 LastVelocity;
+    public Vector2 SmoothedVelocity;
+    public Vector2 LastSmoothedVelocity;
+    public bool HasMotionSample;
     public float TipLagY;
     public float TipLagX;
+    public float TipVelY;
+    public float TipVelX;
+    public float RightTipLagY;
+    public float RightTipLagX;
+    public float RightTipVelY;
+    public float RightTipVelX;
     public bool MeshActive;
     public int LastPoseKey;
     public ResPath SourceRsi;
@@ -716,6 +1311,14 @@ internal sealed class EntityBounceState
     public string? EnvelopeState;
     public OwnedTexture? WarpTexture;
     public Image<Rgba32>? WarpImage;
+    public bool SplitActive;
+    public int LastSplitKey;
+    public OwnedTexture? SplitLeftTexture;
+    public OwnedTexture? SplitRightTexture;
+    public OwnedTexture? PendingSplitDisposeLeft;
+    public OwnedTexture? PendingSplitDisposeRight;
+    public Image<Rgba32>? SplitLeftImage;
+    public Image<Rgba32>? SplitRightImage;
 }
 
 internal sealed class BreastPhysicsSim

@@ -3,7 +3,8 @@ using Robust.Shared.Utility;
 namespace Content.Client._Arcane.ERP.Clothing;
 
 /// <summary>
-/// Jumpsuit stretch: the worn suit sheet includes the breast cloth, and bounce warps that sheet.
+/// Jumpsuit stretch: the body suit stays put, and breast cloth is a sibling overlay
+/// so bounce can sway that overlay without moving arms or the torso.
 /// </summary>
 [RegisterComponent]
 public sealed partial class ErpJumpsuitStretchComponent : Component
@@ -13,7 +14,7 @@ public sealed partial class ErpJumpsuitStretchComponent : Component
     /// <summary>Jumpsuit layer keys that carry the stretched suit sheet.</summary>
     public List<string> LayerKeys = [];
 
-    /// <summary>Layer whose breast region is mesh-deformed.</summary>
+    /// <summary>Breast-cloth overlay that bounce moves.</summary>
     public string? BounceLayerKeyActive;
 
     public int BreastSize;
