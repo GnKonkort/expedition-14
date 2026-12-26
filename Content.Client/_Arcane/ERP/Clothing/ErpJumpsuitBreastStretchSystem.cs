@@ -42,6 +42,7 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
     ];
 
     private const string BodyStateName = "equipped";
+    private const string BreastStateName = "breast";
     private const byte AlphaThreshold = 40;
     private const byte SolidClothAlpha = 200;
 
@@ -53,7 +54,7 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
     private readonly MemoryContentRoot _memoryRoot = new();
     private bool _rootMounted;
 
-    private const int StretchGenVersion = 11;
+    private const int StretchGenVersion = 12;
     private readonly Dictionary<(string rsi, string state, string breastRsi, int size, string species, Sex sex, int gen), ResPath> _rsiCache = new();
 
     public override void Initialize()
@@ -175,19 +176,56 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
         stretch.LayerKeys.Clear();
         stretch.LayerKeys.Add(primaryKey);
 
-        // The stretched suit is one sheet. Bounce warps only the breast weights on this layer,
-        // so the cloth outline moves with the mesh and no cutout opens under an overlay.
+        // Body stays on the jumpsuit layer. Breast cloth is a sibling overlay that
+        // bounce can sway and deform without moving the arms or the torso.
+        if (_sprite.LayerMapTryGet((uid, sprite), primaryKey, out var primaryIdx, false))
+            _sprite.LayerSetRsi((uid, sprite), primaryIdx, generatedPath, BodyStateName);
+
+        EnsureBounceLayer(uid, sprite, primaryKey, generatedPath, sameSheet);
+        StripFemaleDisplacement(uid, sprite, slots, primaryKey);
+        stretch.BounceLayerKeyActive = ErpJumpsuitStretchComponent.BounceLayerKey;
+    }
+
+    private void EnsureBounceLayer(
+        EntityUid uid,
+        SpriteComponent sprite,
+        string primaryKey,
+        ResPath generatedPath,
+        bool sameSheet)
+    {
+        var primaryColor = Robust.Shared.Maths.Color.White;
+        var insertAfter = (int?) null;
         if (_sprite.LayerMapTryGet((uid, sprite), primaryKey, out var primaryIdx, false))
         {
-            var layer = sprite[primaryIdx];
-            var keepWarp = sameSheet && !layer.RsiState.IsValid && layer.Texture != null;
-            if (!keepWarp)
-                _sprite.LayerSetRsi((uid, sprite), primaryIdx, generatedPath, BodyStateName);
+            insertAfter = primaryIdx + 1;
+            primaryColor = sprite[primaryIdx].Color;
         }
 
-        RemoveMappedLayer(uid, sprite, ErpJumpsuitStretchComponent.BounceLayerKey);
-        StripFemaleDisplacement(uid, sprite, slots, primaryKey);
-        stretch.BounceLayerKeyActive = primaryKey;
+        if (!_sprite.LayerMapTryGet((uid, sprite), ErpJumpsuitStretchComponent.BounceLayerKey, out var bounceIdx, false))
+        {
+            bounceIdx = _sprite.AddLayer(
+                (uid, sprite),
+                new SpriteSpecifier.Rsi(generatedPath, BreastStateName),
+                insertAfter);
+            _sprite.LayerMapSet((uid, sprite), ErpJumpsuitStretchComponent.BounceLayerKey, bounceIdx);
+        }
+
+        var layer = sprite[bounceIdx];
+        var keepWarp = sameSheet && !layer.RsiState.IsValid && layer.Texture != null;
+        if (!keepWarp)
+            _sprite.LayerSetRsi((uid, sprite), bounceIdx, generatedPath, BreastStateName);
+
+        _sprite.LayerSetColor((uid, sprite), bounceIdx, primaryColor);
+        var splitOn =
+            (_sprite.LayerMapTryGet((uid, sprite), "erp_jumpsuit_breasts_L", out var leftIdx, false) && sprite[leftIdx].Visible) ||
+            (_sprite.LayerMapTryGet((uid, sprite), "erp_jumpsuit_breasts_R", out var rightIdx, false) && sprite[rightIdx].Visible);
+        _sprite.LayerSetVisible((uid, sprite), bounceIdx, !splitOn);
+        if (!keepWarp)
+        {
+            _sprite.LayerSetOffset((uid, sprite), bounceIdx, Vector2.Zero);
+            _sprite.LayerSetScale((uid, sprite), bounceIdx, Vector2.One);
+            _sprite.LayerSetRotation((uid, sprite), bounceIdx, Angle.Zero);
+        }
     }
 
     /// <summary>
@@ -287,15 +325,25 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
 
         using var bodySilhouette = BuildBodySilhouette(clothingSource.Width, clothingSource.Height, species, sex);
 
+        using var bodyClothing = clothingSource.Clone();
+        ExpandClothingOverSilhouette(bodyClothing, bodySilhouette, breast: null);
+
         using var fullClothing = clothingSource.Clone();
         using var fullSilhouette = bodySilhouette.Clone();
         OrAlphaInto(fullSilhouette, breast);
         ExpandClothingOverSilhouette(fullClothing, fullSilhouette, breast);
 
+        // Breast cloth lives on the overlay. The body sheet keeps the torso cloth so a
+        // small sway does not open a hole through to skin.
+        using var breastOverlay = ExtractBreastOverlay(fullClothing, bodyClothing, breast);
+        ClearWhereMasked(bodyClothing, breast);
+        FillClearedWithBodyCloth(bodyClothing, clothingSource, bodySilhouette, breast);
+
         var id = HashCode.Combine(rsiPath, state, breastRsiPath, size, species, sex, StretchGenVersion).ToString("x8");
         var folderRel = new ResPath($"Textures/_Arcane/ERP/Generated/jumpsuit-stretch/{id}.rsi");
         var metaRel = folderRel / "meta.json";
         var bodyPngRel = folderRel / $"{BodyStateName}.png";
+        var breastPngRel = folderRel / $"{BreastStateName}.png";
 
         var metaJson =
             "{\n" +
@@ -304,7 +352,8 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
             "  \"copyright\": \"runtime generated erp jumpsuit stretch\",\n" +
             "  \"size\": { \"x\": 32, \"y\": 32 },\n" +
             "  \"states\": [\n" +
-            "    { \"name\": \"" + BodyStateName + "\", \"directions\": 4 }\n" +
+            "    { \"name\": \"" + BodyStateName + "\", \"directions\": 4 },\n" +
+            "    { \"name\": \"" + BreastStateName + "\", \"directions\": 4 }\n" +
             "  ]\n" +
             "}\n";
 
@@ -312,14 +361,146 @@ public sealed class ErpJumpsuitBreastStretchSystem : EntitySystem
 
         using (var ms = new MemoryStream())
         {
-            fullClothing.SaveAsPng(ms);
+            bodyClothing.SaveAsPng(ms);
             _memoryRoot.AddOrUpdateFile(bodyPngRel, ms.ToArray());
+        }
+
+        using (var ms = new MemoryStream())
+        {
+            breastOverlay.SaveAsPng(ms);
+            _memoryRoot.AddOrUpdateFile(breastPngRel, ms.ToArray());
         }
 
         generatedRsiPath = new ResPath($"_Arcane/ERP/Generated/jumpsuit-stretch/{id}.rsi");
         var cachePath = SpriteSystem.TextureRoot / generatedRsiPath;
         _cache.ReloadResource<RSIResource>(cachePath);
         return _cache.TryGetResource<RSIResource>(cachePath, out _);
+    }
+
+    /// <summary>
+    /// Cloth on the breast mask from the full stretch. Prefers full-stretch pixels; falls back
+    /// to body-stretch samples so the overlay is never an empty plate.
+    /// </summary>
+    private static Image<Rgba32> ExtractBreastOverlay(
+        Image<Rgba32> fullClothing,
+        Image<Rgba32> bodyClothing,
+        Image<Rgba32> breast)
+    {
+        var overlay = new Image<Rgba32>(fullClothing.Width, fullClothing.Height);
+        var w = Math.Min(fullClothing.Width, breast.Width);
+        var h = Math.Min(fullClothing.Height, breast.Height);
+        var fullSpan = fullClothing.GetPixelSpan();
+        var bodySpan = bodyClothing.GetPixelSpan();
+        var breastSpan = breast.GetPixelSpan();
+        var outSpan = overlay.GetPixelSpan();
+
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            if (breastSpan[y * breast.Width + x].A < AlphaThreshold)
+                continue;
+
+            var cIdx = y * fullClothing.Width + x;
+            var full = fullSpan[cIdx];
+            if (full.A >= AlphaThreshold)
+            {
+                outSpan[cIdx] = full;
+                continue;
+            }
+
+            var body = bodySpan[cIdx];
+            if (body.A >= AlphaThreshold)
+                outSpan[cIdx] = body;
+        }
+
+        return overlay;
+    }
+
+    private static void ClearWhereMasked(Image<Rgba32> image, Image<Rgba32> mask)
+    {
+        var w = Math.Min(image.Width, mask.Width);
+        var h = Math.Min(image.Height, mask.Height);
+        var imgSpan = image.GetPixelSpan();
+        var maskSpan = mask.GetPixelSpan();
+
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            if (maskSpan[y * mask.Width + x].A < AlphaThreshold)
+                continue;
+
+            imgSpan[y * image.Width + x] = default;
+        }
+    }
+
+    /// <summary>
+    /// After the breast mask is punched out, put torso cloth back under the overlay so a
+    /// one-pixel sway shows suit, not a hole.
+    /// </summary>
+    private static void FillClearedWithBodyCloth(
+        Image<Rgba32> bodyClothing,
+        Image<Rgba32> clothingSource,
+        Image<Rgba32> bodySilhouette,
+        Image<Rgba32> breast)
+    {
+        var w = Math.Min(bodyClothing.Width, Math.Min(clothingSource.Width, breast.Width));
+        var h = Math.Min(bodyClothing.Height, Math.Min(clothingSource.Height, breast.Height));
+        var dest = bodyClothing.GetPixelSpan();
+        var cloth = clothingSource.GetPixelSpan();
+        var sil = bodySilhouette.GetPixelSpan();
+        var mask = breast.GetPixelSpan();
+        var destW = bodyClothing.Width;
+
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            if (mask[y * breast.Width + x].A < AlphaThreshold)
+                continue;
+
+            var idx = y * destW + x;
+            if (dest[idx].A >= AlphaThreshold)
+                continue;
+
+            var sample = cloth[y * clothingSource.Width + x];
+            if (sample.A >= AlphaThreshold)
+            {
+                dest[idx] = sample;
+                continue;
+            }
+
+            if (sil[y * bodySilhouette.Width + x].A < AlphaThreshold)
+                continue;
+
+            var nearest = NearestCloth(cloth, clothingSource.Width, clothingSource.Height, x, y);
+            if (nearest.A >= AlphaThreshold)
+                dest[idx] = nearest;
+        }
+    }
+
+    private static Rgba32 NearestCloth(ReadOnlySpan<Rgba32> cloth, int width, int height, int x, int y)
+    {
+        for (var r = 1; r <= 6; r++)
+        {
+            for (var dy = -r; dy <= r; dy++)
+            {
+                for (var dx = -r; dx <= r; dx++)
+                {
+                    if (Math.Abs(dx) != r && Math.Abs(dy) != r)
+                        continue;
+
+                    var nx = x + dx;
+                    var ny = y + dy;
+                    if ((uint) nx >= (uint) width || (uint) ny >= (uint) height)
+                        continue;
+
+                    var sample = cloth[ny * width + nx];
+                    if (sample.A >= AlphaThreshold)
+                        return sample;
+                }
+            }
+        }
+
+        return default;
     }
 
     private Image<Rgba32> BuildBodySilhouette(int width, int height, string species, Sex sex)

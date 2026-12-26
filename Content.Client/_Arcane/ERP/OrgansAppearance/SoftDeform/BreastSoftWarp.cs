@@ -15,7 +15,6 @@ namespace Content.Client._Arcane.ERP.OrgansAppearance.SoftDeform;
 internal static class BreastSoftWarp
 {
     public const int FrameSize = 32;
-    private const float EdgePad = 1.2f;
     private const int VertexStride = FrameSize + 1;
 
     public static void Warp(
@@ -60,21 +59,23 @@ internal static class BreastSoftWarp
             }
         }
 
-        FillHoles(destSpan, envelope);
+        FillHoles(destSpan, envelope, dir);
     }
 
-    private static void FillHoles(Span<Rgba32> dest, in BreastSoftEnvelope envelope)
+    private static void FillHoles(Span<Rgba32> dest, in BreastSoftEnvelope envelope, RsiDirection dir)
     {
         var filled = new Rgba32[FrameSize * FrameSize];
         dest.CopyTo(filled);
+        // South keeps the earlier hole fill. Side views stay inside the breast.
+        var pad = dir == RsiDirection.South ? 1f : 0f;
 
         for (var y = 0; y < FrameSize; y++)
         {
             for (var x = 0; x < FrameSize; x++)
             {
                 // A jumpsuit sheet has its own gaps. Only close holes the breast warp opened.
-                if (x < envelope.XMin - 1f || x > envelope.XMax + 1f ||
-                    y < envelope.YMin - 1f || y > envelope.YMax + 1f)
+                if (x < envelope.XMin - pad || x > envelope.XMax + pad ||
+                    y < envelope.YMin - pad || y > envelope.YMax + pad)
                     continue;
 
                 if (dest[y * FrameSize + x].A != 0)
@@ -190,24 +191,63 @@ internal static class BreastSoftWarp
             dx *= SmoothStep(0f, 1.15f, cleavage);
             return;
         }
-
-        if (dir == RsiDirection.East)
+        else if (dir == RsiDirection.East)
         {
             Accumulate(
                 px, py, envelope.SidePivot,
                 wRightRoot, wRightTip,
                 pose.RightRoot, pose.RightTip,
-                0f, 0f,
+                pose.RightRollRad, pose.RightSquash,
                 ref dx, ref dy);
+        }
+        else
+        {
+            Accumulate(
+                px, py, envelope.SidePivot,
+                wLeftRoot, wLeftTip,
+                pose.LeftRoot, pose.LeftTip,
+                pose.LeftRollRad, pose.LeftSquash,
+                ref dx, ref dy);
+        }
+
+        // The jumpsuit sheet also holds the arms and torso. Motion stays inside
+        // the breast, and the front edge stays on the chest so the silhouette
+        // does not slide onto the arms.
+        PinToChest(envelope, dir, px, py, ref dx, ref dy);
+    }
+
+    private static void PinToChest(
+        in BreastSoftEnvelope envelope,
+        RsiDirection dir,
+        float px,
+        float py,
+        ref float dx,
+        ref float dy)
+    {
+        // The chest wall stays held. The tip edge stays free: west tip sits on
+        // XMin and east tip sits on XMax, and pinning that edge froze the turn.
+        if (dir == RsiDirection.East)
+        {
+            if (px <= envelope.XMin || py <= envelope.YMin || py >= envelope.YMax)
+            {
+                dx = 0f;
+                dy = 0f;
+                return;
+            }
+        }
+        else if (px >= envelope.XMax || py <= envelope.YMin || py >= envelope.YMax)
+        {
+            dx = 0f;
+            dy = 0f;
             return;
         }
 
-        Accumulate(
-            px, py, envelope.SidePivot,
-            wLeftRoot, wLeftTip,
-            pose.LeftRoot, pose.LeftTip,
-            0f, 0f,
-            ref dx, ref dy);
+        var wall = dir == RsiDirection.East
+            ? px - envelope.WallX
+            : envelope.WallX - px;
+        var wallPin = SmoothStep(0f, 0.9f, wall);
+        dx *= wallPin;
+        dy *= wallPin;
     }
 
     private static void Accumulate(
@@ -227,8 +267,34 @@ internal static class BreastSoftWarp
         if (weight <= 0f)
             return;
 
+        AccumulateTravel(wRoot, wTip, root, tip, ref dx, ref dy);
+        AccumulateShape(px, py, pivot, weight, rollRad, squash, ref dx, ref dy);
+    }
+
+    private static void AccumulateTravel(
+        float wRoot,
+        float wTip,
+        Vector2 root,
+        Vector2 tip,
+        ref float dx,
+        ref float dy)
+    {
         dx += wRoot * root.X + wTip * tip.X;
         dy += wRoot * root.Y + wTip * tip.Y;
+    }
+
+    private static void AccumulateShape(
+        float px,
+        float py,
+        Vector2 pivot,
+        float weight,
+        float rollRad,
+        float squash,
+        ref float dx,
+        ref float dy)
+    {
+        if (weight <= 0f)
+            return;
 
         if (rollRad != 0f)
         {
@@ -255,7 +321,19 @@ internal static class BreastSoftWarp
         out float wRightTip)
     {
         wLeftRoot = wLeftTip = wRightRoot = wRightTip = 0f;
-        var envelopeWeight = Fade(px, envelope.XMin, envelope.XMax) * Fade(py, envelope.YMin, envelope.YMax);
+        float envelopeWeight;
+        if (dir == RsiDirection.South)
+        {
+            envelopeWeight = Fade(px, envelope.XMin, envelope.XMax) * Fade(py, envelope.YMin, envelope.YMax);
+        }
+        else
+        {
+            // Side views stay inside the breast so the jumpsuit arms do not move.
+            if (px < envelope.XMin || px > envelope.XMax || py < envelope.YMin || py > envelope.YMax)
+                return;
+            envelopeWeight = 1f;
+        }
+
         if (envelopeWeight <= 0f)
             return;
 
@@ -276,8 +354,8 @@ internal static class BreastSoftWarp
         else
             along = Saturate((envelope.WallX - px) / MathF.Max(0.001f, envelope.WallX - envelope.TipX));
 
-        var root = envelopeWeight * (1f - along);
-        var tipW = envelopeWeight * along;
+        var root = 1f - along;
+        var tipW = along;
         if (dir == RsiDirection.East)
         {
             wRightRoot = root;
@@ -292,13 +370,14 @@ internal static class BreastSoftWarp
 
     private static float Fade(float value, float min, float max)
     {
-        if (value <= min - EdgePad || value >= max + EdgePad)
+        const float edgePad = 1.2f;
+        if (value <= min - edgePad || value >= max + edgePad)
             return 0f;
         if (value >= min && value <= max)
             return 1f;
         if (value < min)
-            return (value - (min - EdgePad)) / EdgePad;
-        return (max + EdgePad - value) / EdgePad;
+            return (value - (min - edgePad)) / edgePad;
+        return (max + edgePad - value) / edgePad;
     }
 
     private static float SmoothStep(float edge0, float edge1, float value)
