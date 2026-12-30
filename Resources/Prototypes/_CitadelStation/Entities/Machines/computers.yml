@@ -34,10 +34,10 @@
   - type: AccessReader
     access: [["Captain"]]
   - type: Speech
-  - type: EmitSoundOnInteractUsing  
-    sound:  
-      path: /Audio/Items/beep.ogg  
-    whitelist:  
+  - type: EmitSoundOnInteractUsing
+    sound:
+      path: /Audio/Items/beep.ogg
+    whitelist:
       components:
         - Cash
 
@@ -63,3 +63,40 @@
     - map: [ "enum.WiresVisualLayers.MaintenancePanel" ]
       sprite: Structures/Machines/computers.rsi
       state: generic_panel_open
+
+- type: entity
+  parent: [BaseStructureIndestructible, BaseComputerAiAccess] # Frontier: added BaseStructureIndestructible
+  id: ComputerSolarSystemConsole
+  name: Solar system view console
+  description: This console is used to see local solar system with its planets and star
+  components:
+  - type: SolarSystemConsole
+  - type: UserInterface
+    interfaces:
+      enum.SolarSystemViewKey.Key:
+        type: SolarSystemConsoleBoundUserInterface
+      enum.WiresUiKey.Key:
+        type: WiresBoundUserInterface
+  - type: ActivatableUI
+    key: enum.SolarSystemViewKey.Key
+  - type: Sprite
+    layers:
+    - map: ["computerLayerBody"]
+      state: computer
+    - map: ["computerLayerKeyboard"]
+      state: generic_keyboard
+    - map: ["computerLayerScreen"]
+      state: explosive
+    - map: ["computerLayerKeys"]
+      state: security_key
+    - map: [ "enum.WiresVisualLayers.MaintenancePanel" ]
+      state: generic_panel_open
+  - type: PointLight
+    radius: 1.5
+    energy: 4.0
+    color: "#1f8c28"
+  - type: Computer
+    board: ExpeditionConsoleComputerCircuitboard
+  - type: AccessReader
+    access: [["Captain"]]
+  - type: Speech

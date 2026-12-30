@@ -1,0 +1,52 @@
+<DefaultWindow xmlns="https://spacestation14.io"
+         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+         xmlns:solar="clr-namespace:Content.Client._CitadelStation.SolarSystem.UI">
+
+    <PanelContainer StyleClasses="AngleRect"
+                    HorizontalExpand="True"
+                    VerticalExpand="True">
+        <BoxContainer Orientation="Horizontal"
+                      SeparationOverride="4">
+
+            <!-- Main visualization area -->
+            <solar:SolarSystemView Name="SystemView"
+                                   HorizontalExpand="True"
+                                   VerticalExpand="True"
+                                   MinSize="500 500" />
+
+            <!-- Info panel on the right -->
+            <PanelContainer StyleClasses="TransparentBorderedWindowPanel"
+                            MinWidth="260"
+                            MaxWidth="280">
+                <BoxContainer Orientation="Vertical"
+                              Margin="8"
+                              SeparationOverride="6">
+
+                    <Label Text="Celestial Body"
+                           StyleClasses="LabelHeadingBigger" />
+                    <Label Name="BodyNameLabel"
+                           Text="— click a planet —"
+                           StyleClasses="LabelSubText" />
+
+                    <LineEdit Name="SearchEdit"
+                              PlaceHolder="Filter by biome..." />
+
+                    <PanelContainer StyleClasses="HighDivider" />
+
+                    <Label Name="BiomeLabel"
+                           Text="Biome: —" />
+                    <Label Name="SizeLabel"
+                           Text="Size: —" />
+                    <Label Name="OrbitLabel"
+                           Text="Orbit radius: —" />
+                    <Label Name="SpeedLabel"
+                           Text="Orbital speed: —" />
+                    <Label Name="AngleLabel"
+                           Text="Current angle: —" />
+
+                    <Control VerticalExpand="True" />
+                </BoxContainer>
+            </PanelContainer>
+        </BoxContainer>
+    </PanelContainer>
+</DefaultWindow>
