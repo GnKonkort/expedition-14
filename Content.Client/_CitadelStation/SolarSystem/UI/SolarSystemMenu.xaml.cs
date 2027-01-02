@@ -19,10 +19,13 @@ public sealed partial class SolarSystemMenu : DefaultWindow
     private int _selectedIndex = -1;
 
     public event Action? OnClose;
+    private readonly ISawmill _sawmill;
 
     public SolarSystemMenu()
     {
         RobustXamlLoader.Load(this);
+
+        _sawmill = Logger.GetSawmill("Client.Solarsystemmenu");
 
         CloseButton.OnPressed += _ => OnClose?.Invoke();
         SystemView.OnPlanetSelected += OnPlanetSelected;
@@ -34,6 +37,7 @@ public sealed partial class SolarSystemMenu : DefaultWindow
     /// </summary>
     public void SetPlanets(IEnumerable<PlanetData> planets)
     {
+        _sawmill.Debug($"Setting up new planets: {planets}");
         _planets.Clear();
         _planets.AddRange(planets);
         SystemView.SetPlanets(_planets);

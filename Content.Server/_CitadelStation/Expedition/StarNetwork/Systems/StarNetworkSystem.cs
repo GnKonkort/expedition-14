@@ -18,7 +18,7 @@ public sealed partial class StarNetworkSystem : StarNetworkSharedSystem
 
     private void SolarConsoleOpened(Entity<SolarSystemConsoleComponent> ent, ref BoundUIOpenedEvent args)
     {
-        var state = new SolarSystemViewBoundUserInterfaceState("Example System", "Example Description", new List<PlanetData> {});
+        var state = new SolarSystemViewBoundUserInterfaceState("Example System", "Example Description", new List<PlanetData> { new PlanetData(1.0f, 0.1f, 0.1f, 0.0f, "Lush")});
         _ui.SetUiState(ent.Owner, SolarSystemViewKey.Key, state);
     }
 

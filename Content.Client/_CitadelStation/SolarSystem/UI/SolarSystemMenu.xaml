@@ -4,9 +4,11 @@
 
     <PanelContainer StyleClasses="AngleRect"
                     HorizontalExpand="True"
-                    VerticalExpand="True">
+                    VerticalExpand="True"
+                    MouseFilter="Pass">
         <BoxContainer Orientation="Horizontal"
-                      SeparationOverride="4">
+                      SeparationOverride="4"
+                      MouseFilter="Pass">
 
             <!-- Main visualization area -->
             <solar:SolarSystemView Name="SystemView"
@@ -17,7 +19,8 @@
             <!-- Info panel on the right -->
             <PanelContainer StyleClasses="TransparentBorderedWindowPanel"
                             MinWidth="260"
-                            MaxWidth="280">
+                            MaxWidth="280"
+                            MouseFilter="Pass">
                 <BoxContainer Orientation="Vertical"
                               Margin="8"
                               SeparationOverride="6">
